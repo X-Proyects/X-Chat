@@ -21,6 +21,12 @@ public interface StorageProvider {
 
     boolean toggleIgnore(UUID player, UUID target);
 
+    default void setIgnoring(UUID player, UUID target, boolean ignoring) {
+        if (isIgnoring(player, target) != ignoring) {
+            toggleIgnore(player, target);
+        }
+    }
+
     // ── Social Spy State ──
 
     boolean isSpyEnabled(UUID player);
@@ -41,7 +47,7 @@ public interface StorageProvider {
      * Saves a chat message to the database for cross-server chat logging.
      * Default implementation does nothing (YAML/Redis don't support this).
      */
-    default void saveChatLog(java.util.UUID playerUuid, String playerName, String serverName, String message) {
+    default void saveChatLog(UUID playerUuid, String playerName, String serverName, String message) {
         // no-op by default
     }
 }

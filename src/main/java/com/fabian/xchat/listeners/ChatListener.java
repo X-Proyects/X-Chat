@@ -1,16 +1,19 @@
 package com.fabian.xchat.listeners;
 
+import com.fabian.xapi.scheduler.SchedulerUtil;
+import com.fabian.xapi.utils.SoundUtil;
 import com.fabian.xchat.XChat;
 import com.fabian.xchat.utils.ColorUtils;
-import com.fabian.xchat.utils.DebugLogger;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.Style;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
+import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
@@ -37,10 +40,9 @@ public class ChatListener implements Listener {
     private static final Pattern HOVER_TAG_PATTERN = Pattern.compile("<[/]?(?i)(hover)[^>]*>");
     private static final Pattern INSERT_TAG_PATTERN = Pattern.compile("<[/]?(?i)(insert)[^>]*>");
     private static final Pattern FONT_TAG_PATTERN = Pattern.compile("<[/]?(?i)(font)[^>]*>");
-    private static final Pattern DANGEROUS_TAG_PATTERN = Pattern.compile("<[/]?(?i)(click|hover|insert|font)[^>]*>");
+    private static final Pattern RESERVED_INTERNAL_TAG_PATTERN = Pattern.compile("<[/]?(?i)(xchat_[^>]+|message)>");
 
-    // Prefix for placeholders injected by interactive features (links, mentions, item tags)
-    // Using a unique prefix avoids conflicts with player text or other MiniMessage tags.
+    // Prefix for placeholders injected by interactive features (links, mentions, item tags, emojis)
     private static final String IPC_PREFIX = "xchat_";
 
     private final XChat plugin;
@@ -51,6 +53,12 @@ public class ChatListener implements Listener {
         this.plugin = plugin;
     }
 
+    public void cleanupPlayer(UUID player) {
+        if (player != null) {
+            lastMessageTime.remove(player);
+        }
+    }
+
     // ──────────────────────────────────────────────────────
     //  MAIN CHAT EVENT
     // ──────────────────────────────────────────────────────
@@ -58,20 +66,22 @@ public class ChatListener implements Listener {
     public void onChat(AsyncPlayerChatEvent event) {
         Player player = event.getPlayer();
         String rawMessage = event.getMessage();
-        DebugLogger.debug("ChatListener", "Processing chat event from " + player.getName() + ": " + rawMessage);
+        plugin.getDebugLogger().debug("ChatListener", "Processing chat event from " + player.getName() + ": " + rawMessage);
 
         // ── 1. Anti-Spam ──
-        if (plugin.getConfig().getBoolean("filters.anti-spam.enabled") && !player.hasPermission(plugin.getConfig().getString("filters.anti-spam.bypass-permission", "xchat.bypass.spam"))) {
+        if (plugin.getConfig().getBoolean("filters.anti-spam.enabled")
+                && !player.hasPermission(plugin.getConfig().getString("filters.anti-spam.bypass-permission", "xchat.bypass.spam"))) {
             long delay = plugin.getConfig().getInt("filters.anti-spam.delay-seconds") * 1000L;
-            if (lastMessageTime.containsKey(player.getUniqueId())) {
-                long timeLeft = (lastMessageTime.get(player.getUniqueId()) + delay) - System.currentTimeMillis();
+            Long lastTime = lastMessageTime.get(player.getUniqueId());
+            if (lastTime != null) {
+                long timeLeft = (lastTime + delay) - System.currentTimeMillis();
                 if (timeLeft > 0) {
                     String msg = plugin.getConfig().getString("filters.anti-spam.message", "");
                     if (!msg.isEmpty()) {
                         ColorUtils.sendComponent(player, ColorUtils.format(null, msg.replace("%time%", String.valueOf((timeLeft / 1000) + 1))));
                     }
                     event.setCancelled(true);
-                    DebugLogger.debug("ChatListener", "Anti-Spam: blocked message from " + player.getName() + " (" + (timeLeft / 1000 + 1) + "s remaining)");
+                    plugin.getDebugLogger().debug("ChatListener", "Anti-Spam: blocked message from " + player.getName() + " (" + (timeLeft / 1000 + 1) + "s remaining)");
                     return;
                 }
             }
@@ -79,7 +89,8 @@ public class ChatListener implements Listener {
         }
 
         // ── 2. Anti-Caps ──
-        if (plugin.getConfig().getBoolean("filters.anti-caps.enabled") && !player.hasPermission(plugin.getConfig().getString("filters.anti-caps.bypass-permission", "xchat.bypass.caps"))) {
+        if (plugin.getConfig().getBoolean("filters.anti-caps.enabled")
+                && !player.hasPermission(plugin.getConfig().getString("filters.anti-caps.bypass-permission", "xchat.bypass.caps"))) {
             int minLength = plugin.getConfig().getInt("filters.anti-caps.min-length");
             if (rawMessage.length() >= minLength) {
                 long capsCount = rawMessage.chars().filter(Character::isUpperCase).count();
@@ -90,11 +101,11 @@ public class ChatListener implements Listener {
                         String msg = plugin.getConfig().getString("filters.anti-caps.message", "");
                         if (!msg.isEmpty()) ColorUtils.sendComponent(player, ColorUtils.format(null, msg));
                         event.setCancelled(true);
-                        DebugLogger.debug("ChatListener", "Anti-Caps: blocked message from " + player.getName() + " (" + percent + "% caps)");
+                        plugin.getDebugLogger().debug("ChatListener", "Anti-Caps: blocked message from " + player.getName() + " (" + percent + "% caps)");
                         return;
                     } else {
                         rawMessage = rawMessage.toLowerCase();
-                        DebugLogger.debug("ChatListener", "Anti-Caps: lowercased message from " + player.getName() + " (" + percent + "% caps)");
+                        plugin.getDebugLogger().debug("ChatListener", "Anti-Caps: lowercased message from " + player.getName() + " (" + percent + "% caps)");
                     }
                 }
             }
@@ -109,6 +120,7 @@ public class ChatListener implements Listener {
             if (!bypass) {
                 boolean containsBadWord = false;
                 for (String word : words) {
+                    if (word == null || word.trim().isEmpty()) continue;
                     String lowerMsg = rawMessage.toLowerCase();
                     String lowerWord = word.toLowerCase();
                     int idx = lowerMsg.indexOf(lowerWord);
@@ -125,7 +137,7 @@ public class ChatListener implements Listener {
                             rawMessage = sb.toString();
                         }
                         lowerMsg = rawMessage.toLowerCase();
-                        idx = lowerMsg.indexOf(lowerWord, idx + 1);
+                        idx = lowerMsg.indexOf(lowerWord, idx + word.length());
                     }
                 }
                 if (containsBadWord) {
@@ -140,10 +152,12 @@ public class ChatListener implements Listener {
         }
 
         // ── 4. Anti-Advertising ──
-        if (plugin.getConfig().getBoolean("filters.anti-advertising.enabled") && !player.hasPermission(plugin.getConfig().getString("filters.anti-advertising.bypass-permission", "xchat.bypass.advertising"))) {
+        if (plugin.getConfig().getBoolean("filters.anti-advertising.enabled")
+                && !player.hasPermission(plugin.getConfig().getString("filters.anti-advertising.bypass-permission", "xchat.bypass.advertising"))) {
             List<String> patterns = plugin.getConfig().getStringList("filters.anti-advertising.patterns");
             boolean match = false;
             for (String p : patterns) {
+                if (p == null || p.isEmpty()) continue;
                 try {
                     if (Pattern.compile(p).matcher(rawMessage).find()) {
                         match = true;
@@ -152,7 +166,7 @@ public class ChatListener implements Listener {
                 } catch (Exception ignored) {}
             }
             if (match) {
-                DebugLogger.debug("ChatListener", "Anti-Advertising: matched pattern for " + player.getName());
+                plugin.getDebugLogger().debug("ChatListener", "Anti-Advertising: matched pattern for " + player.getName());
                 String action = plugin.getConfig().getString("filters.anti-advertising.action", "block");
                 String msg = plugin.getConfig().getString("filters.anti-advertising.message", "");
                 if (!msg.isEmpty()) ColorUtils.sendComponent(player, ColorUtils.format(null, msg));
@@ -164,7 +178,8 @@ public class ChatListener implements Listener {
         }
 
         // ── 5. Auto-Grammar ──
-        if (plugin.getConfig().getBoolean("chat-settings.auto-grammar.enabled") && !player.hasPermission(plugin.getConfig().getString("chat-settings.auto-grammar.bypass-permission", "xchat.bypass.grammar"))) {
+        if (plugin.getConfig().getBoolean("chat-settings.auto-grammar.enabled")
+                && !player.hasPermission(plugin.getConfig().getString("chat-settings.auto-grammar.bypass-permission", "xchat.bypass.grammar"))) {
             if (plugin.getConfig().getBoolean("chat-settings.auto-grammar.capitalize-first", true) && !rawMessage.isEmpty()) {
                 rawMessage = Character.toUpperCase(rawMessage.charAt(0)) + rawMessage.substring(1);
             }
@@ -180,26 +195,30 @@ public class ChatListener implements Listener {
         //  FORMAT SYSTEM - Core
         // ══════════════════════════════════════════════════
 
-        // Step 1: Determine which format applies to this player
         String formatName = resolveFormat(player);
-        DebugLogger.debug("ChatListener", "Resolved format for " + player.getName() + ": " + formatName);
+        plugin.getDebugLogger().debug("ChatListener", "Resolved format for " + player.getName() + ": " + formatName);
 
-        // Step 2: Read color permissions from the format
         boolean allowLegacy = plugin.getFormatsConfig().getBoolean("formats." + formatName + ".allow-colors.legacy", false);
         boolean allowHex = plugin.getFormatsConfig().getBoolean("formats." + formatName + ".allow-colors.hex", false);
         boolean allowMini = plugin.getFormatsConfig().getBoolean("formats." + formatName + ".allow-colors.minimessage", false);
 
-        // Master color permission overrides format-level settings
         if (player.hasPermission(plugin.getConfig().getString("general-permissions.all-colors", "xchat.colors"))) {
             allowLegacy = allowHex = allowMini = true;
         }
 
-        // Step 3: Get the raw format string from formats.yml
         String formatString = plugin.getFormatsConfig().getString("formats." + formatName + ".format",
                 "<gray>%player_name% <dark_gray>» <white>{message}");
 
-        // Step 4: Filter colors in the PLAYER'S MESSAGE based on permissions
-        rawMessage = filterMessageColors(rawMessage, allowLegacy, allowHex, allowMini, player);
+        // Save plain pre-tag text for cross-server mention detection
+        String preMentionRaw = rawMessage;
+
+        // Step 4: Protect URLs first so mentions/emojis/tags/legacy codes never corrupt URLs
+        List<TagResolver> interactiveResolvers = new ArrayList<>();
+        if (plugin.getConfig().getBoolean("chat-settings.auto-links.enabled", true)) {
+            rawMessage = processAutoLinks(rawMessage, interactiveResolvers);
+        } else if (allowLegacy || allowHex) {
+            rawMessage = protectAmpersandsInUrls(rawMessage);
+        }
 
         // Step 4.5: Apply PlaceholderAPI in the player's message (if enabled)
         if (plugin.getConfig().getBoolean("chat-settings.placeholders-in-message.enabled", false)
@@ -207,75 +226,55 @@ public class ChatListener implements Listener {
             rawMessage = ColorUtils.applyPapi(player, rawMessage);
         }
 
-        // Step 4.6: Convert authorized legacy/hex codes to MiniMessage BEFORE system tags
-        // (custom tags, mentions, auto-links) are added. This prevents convertLegacyAndHex
-        // from corrupting system-generated MiniMessage tags or & inside URLs.
+        // Step 4.6: Filter/escape colors and MiniMessage tags based on permissions
+        // Preserve already-inserted <xchat_lN> tokens around filtering
+        rawMessage = filterMessageColorsSafely(rawMessage, allowLegacy, allowHex, allowMini, player);
+
+        // Step 4.7: Convert authorized legacy/hex codes to MiniMessage BEFORE system tags
         if (allowLegacy || allowHex) {
-            rawMessage = protectAmpersandsInUrls(rawMessage);
             rawMessage = ColorUtils.convertLegacyAndHex(rawMessage);
             rawMessage = rawMessage.replace('\u0000', '&');
         }
 
-        // Step 5: Apply emojis to the message
+        // Step 5: Apply emojis via TagResolvers (avoids MiniMessage injection and respects link tokens)
         if (plugin.getConfig().getBoolean("chat-settings.emojis.enabled", false)) {
             boolean requirePerm = plugin.getConfig().getBoolean("chat-settings.emojis.require-permission", true);
             if (!requirePerm || player.hasPermission(plugin.getConfig().getString("chat-settings.emojis.permission", "xchat.emojis"))) {
-                ConfigurationSection emojiSection = plugin.getConfig().getConfigurationSection("chat-settings.emojis.list");
-                if (emojiSection != null) {
-                    for (String key : emojiSection.getKeys(false)) {
-                        String emojiValue = emojiSection.getString(key);
-                        if (emojiValue != null) rawMessage = rawMessage.replace(key, emojiValue);
-                    }
-                }
+                rawMessage = processEmojis(rawMessage, interactiveResolvers);
             }
         }
 
-        // Step 6: Process dynamic tags [item], [pos], [ping]
-        // TagsManager returns the modified message + Component placeholders for interactive tags (item hover)
-        List<TagResolver> interactiveResolvers = new ArrayList<>();
+        // Step 6: Process dynamic tags [item], [pos], [ping] via TagResolvers
         if (plugin.getConfig().getBoolean("chat-settings.custom-tags.enabled", true)) {
             rawMessage = plugin.getTagsManager().processTags(player, rawMessage, interactiveResolvers);
         }
 
-        // Save pre-mention raw text for cross-server mention sound detection (plain player names)
-        String preMentionRaw = rawMessage;
-
-        // Step 7: Process mentions — build mention Components via Adventure API directly
+        // Step 7: Process mentions via TagResolvers (skipping inside <...> system tags)
         if (plugin.getConfig().getBoolean("chat-settings.mentions.enabled")) {
             rawMessage = processMentions(player, rawMessage, interactiveResolvers);
         }
 
-        // Step 8: Auto-Links — build link Components via Adventure API directly
-        if (plugin.getConfig().getBoolean("chat-settings.auto-links.enabled", true)) {
-            rawMessage = processAutoLinks(rawMessage, interactiveResolvers);
-        }
-
-        // Step 9: Apply interactive name hover/click to format string
-        // FIX C2: collect the resolver locally (was an instance field — racy across async chat events).
+        // Step 8: Apply interactive name hover/click to format string
         TagResolver[] nameResolverHolder = new TagResolver[1];
         if (plugin.getConfig().getBoolean("chat-settings.interactive-name.enabled")) {
             formatString = applyInteractiveName(formatString, player, nameResolverHolder);
         }
 
-        // Step 10: Build final Component via MiniMessage deserialization
-        Component finalComponent = buildFinalComponent(player, formatString, rawMessage, allowMini, interactiveResolvers, nameResolverHolder[0]);
+        // Step 9: Build final Component via MiniMessage deserialization
+        Component finalComponent = buildFinalComponent(player, formatString, rawMessage, interactiveResolvers, nameResolverHolder[0]);
 
         // ══════════════════════════════════════════════════
         //  OUTPUT
         // ══════════════════════════════════════════════════
 
-        // Save to chat history
         String finalStringForHistory = PlainTextComponentSerializer.plainText().serialize(finalComponent);
         plugin.getChatHistoryManager().addMessage(player.getUniqueId(), finalStringForHistory);
 
-        // Remove ignored players from recipients
         event.getRecipients().removeIf(recipient ->
                 recipient instanceof Player && plugin.isIgnoring(((Player) recipient).getUniqueId(), player.getUniqueId()));
 
-        // Cancel default Bukkit message
         event.setCancelled(true);
 
-        // Broadcast to all recipients: try Component first (Paper), fallback to legacy (Spigot)
         String legacyOutput = ColorUtils.toLegacyString(finalComponent);
         for (Player recipient : event.getRecipients()) {
             try {
@@ -284,30 +283,27 @@ public class ChatListener implements Listener {
                 recipient.sendMessage(legacyOutput);
             }
         }
-        // Console: always use legacy string (no hover/click support)
-        Bukkit.getConsoleSender().sendMessage(legacyOutput);
+        Bukkit.getConsoleSender().sendMessage(org.bukkit.ChatColor.stripColor(legacyOutput));
 
-        // Save to DB chatlog if storage supports it
         if (plugin.getStorageProvider() != null) {
-            plugin.getStorageProvider().saveChatLog(player.getUniqueId(), player.getName(),
-                    plugin.getServerName(), finalStringForHistory);
+            final UUID pUuid = player.getUniqueId();
+            final String pName = player.getName();
+            final String sName = plugin.getServerName();
+            if (Bukkit.isPrimaryThread()) {
+                SchedulerUtil.runAsync(plugin, () -> plugin.getStorageProvider().saveChatLog(pUuid, pName, sName, finalStringForHistory));
+            } else {
+                plugin.getStorageProvider().saveChatLog(pUuid, pName, sName, finalStringForHistory);
+            }
         }
 
-        // ── Cross-Server Payload ──
-        // JSON Component (preserves ALL data: colors, hover, click, gradients) + legacy fallback + pre-mention text
         String jsonComponent = null;
         try {
-            jsonComponent = net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().serialize(finalComponent);
+            jsonComponent = GsonComponentSerializer.gson().serialize(finalComponent);
         } catch (Throwable t) {
-            DebugLogger.debug("ChatListener", "Failed to serialize component to JSON for cross-server", t);
+            plugin.getDebugLogger().debug("ChatListener", "Failed to serialize component to JSON for cross-server", t);
         }
 
-        // Publish to cross-server (Redis pub/sub)
         if (plugin.getMessagingService() != null && plugin.getMessagingService().isEnabled()) {
-            // Payload format (3 lines, newline-delimited):
-            //   Line 1: legacy formatted message (§-coded, Spigot/ultimate fallback)
-            //   Line 2: JSON serialized Component (full hover/click/format preservation) or empty
-            //   Line 3: pre-mention plain text (for cross-server mention sound detection)
             String crossServerPayload = legacyOutput
                     + "\n" + (jsonComponent != null ? jsonComponent : "")
                     + "\n" + preMentionRaw;
@@ -321,12 +317,6 @@ public class ChatListener implements Listener {
     // ──────────────────────────────────────────────────────
     //  FORMAT RESOLUTION
     // ──────────────────────────────────────────────────────
-    /**
-     * Resolves which format to use for the given player.
-     * Formats are sorted by priority (configurable: higher-is-better or lower-is-better).
-     * The first format whose permission the player has is returned.
-     * If none match, falls back to "default".
-     */
     private String resolveFormat(Player player) {
         ConfigurationSection formatsSection = plugin.getFormatsConfig().getConfigurationSection("formats");
         if (formatsSection == null) {
@@ -334,20 +324,17 @@ public class ChatListener implements Listener {
             return "default";
         }
 
-        // Collect all formats with their priority weight
         List<Map.Entry<String, Integer>> sorted = new ArrayList<>();
         for (String key : formatsSection.getKeys(false)) {
             int priority = plugin.getFormatsConfig().getInt("formats." + key + ".priority", 0);
             sorted.add(new AbstractMap.SimpleEntry<>(key, priority));
         }
 
-        // Sort: default is higher number = more priority
         boolean higherIsBetter = plugin.getConfig().getBoolean("format-priority.higher-is-better", true);
         sorted.sort((a, b) -> higherIsBetter
-                ? Integer.compare(b.getValue(), a.getValue())   // descending: 100, 50, 1
-                : Integer.compare(a.getValue(), b.getValue())); // ascending: 1, 50, 100
+                ? Integer.compare(b.getValue(), a.getValue())
+                : Integer.compare(a.getValue(), b.getValue()));
 
-        // Return first format where the player has the specific permission
         for (Map.Entry<String, Integer> entry : sorted) {
             String key = entry.getKey();
             String perm = plugin.getFormatsConfig().getString("formats." + key + ".permission");
@@ -360,12 +347,24 @@ public class ChatListener implements Listener {
     }
 
     // ──────────────────────────────────────────────────────
-    //  COLOR FILTERING
+    //  COLOR FILTERING (with safe MiniMessage escaping)
     // ──────────────────────────────────────────────────────
-    /**
-     * Filters color codes in the player's message based on their format permissions.
-     */
-    private String filterMessageColors(String message, boolean allowLegacy, boolean allowHex, boolean allowMini, Player player) {
+    private String filterMessageColorsSafely(String message, boolean allowLegacy, boolean allowHex, boolean allowMini, Player player) {
+        // Temporarily mask already-generated system link tokens (<xchat_lN>) so they survive escaping/filtering
+        List<String> systemTokens = new ArrayList<>();
+        Matcher sysMatcher = Pattern.compile("<" + IPC_PREFIX + "l\\d+>").matcher(message);
+        StringBuffer sysBuf = new StringBuffer();
+        while (sysMatcher.find()) {
+            String token = "\uE000SYS" + systemTokens.size() + "\uE000";
+            systemTokens.add(sysMatcher.group());
+            sysMatcher.appendReplacement(sysBuf, Matcher.quoteReplacement(token));
+        }
+        sysMatcher.appendTail(sysBuf);
+        message = sysBuf.toString();
+
+        // Prevent players from spoofing internal MiniMessage placeholder tags
+        message = RESERVED_INTERNAL_TAG_PATTERN.matcher(message).replaceAll("");
+
         if (!allowLegacy) {
             message = LEGACY_COLOR_PATTERN.matcher(message).replaceAll("");
         }
@@ -373,150 +372,195 @@ public class ChatListener implements Listener {
             message = HEX_COLOR_PATTERN_1.matcher(message).replaceAll("");
             message = HEX_COLOR_PATTERN_2.matcher(message).replaceAll("");
         }
+
         if (!allowMini) {
             if (allowHex) {
-                // Hex allowed but not full MiniMessage: strip only dangerous interactive tags
-                message = DANGEROUS_TAG_PATTERN.matcher(message).replaceAll("");
-            } else {
-                // Neither hex nor MiniMessage: strip ALL MiniMessage tags
+                // Preserve valid <#RRGGBB> tags, strip all other MiniMessage tags, and escape stray '<'
+                List<String> hexTokens = new ArrayList<>();
+                Matcher hexMatcher = HEX_COLOR_PATTERN_2.matcher(message);
+                StringBuffer hexBuf = new StringBuffer();
+                while (hexMatcher.find()) {
+                    String token = "\uE001HEX" + hexTokens.size() + "\uE001";
+                    hexTokens.add(hexMatcher.group());
+                    hexMatcher.appendReplacement(hexBuf, Matcher.quoteReplacement(token));
+                }
+                hexMatcher.appendTail(hexBuf);
+                message = hexBuf.toString();
+
                 message = MINIMESSAGE_TAG_PATTERN.matcher(message).replaceAll("");
+                message = miniMessage.escapeTags(message);
+
+                for (int i = 0; i < hexTokens.size(); i++) {
+                    message = message.replace("\uE001HEX" + i + "\uE001", hexTokens.get(i));
+                }
+            } else {
+                message = MINIMESSAGE_TAG_PATTERN.matcher(message).replaceAll("");
+                message = miniMessage.escapeTags(message);
             }
         } else {
-            // MiniMessage allowed: strip only dangerous tags the player doesn't have permission for
             if (!canUseTag(player, "click")) message = CLICK_TAG_PATTERN.matcher(message).replaceAll("");
             if (!canUseTag(player, "hover")) message = HOVER_TAG_PATTERN.matcher(message).replaceAll("");
             if (!canUseTag(player, "insert")) message = INSERT_TAG_PATTERN.matcher(message).replaceAll("");
             if (!canUseTag(player, "font"))  message = FONT_TAG_PATTERN.matcher(message).replaceAll("");
         }
+
+        for (int i = 0; i < systemTokens.size(); i++) {
+            message = message.replace("\uE000SYS" + i + "\uE000", systemTokens.get(i));
+        }
+
         return message;
     }
 
     // ──────────────────────────────────────────────────────
-    //  MENTIONS (Component-based — bypasses MiniMessage string parsing)
+    //  EMOJIS (Component-based, respects <...> tags)
     // ──────────────────────────────────────────────────────
-    /**
-     * Processes player mentions in the message.
-     * Instead of embedding MiniMessage strings (which may fail to parse), builds mention
-     * Components directly via Adventure API and injects them as MiniMessage placeholders.
-     *
-     * @param player    the sender
-     * @param message   the chat message (may be modified — mentions replaced with placeholders)
-     * @param resolvers list to which mention Component placeholders are added
-     * @return the modified message with mention text replaced by placeholders
-     */
-    private String processMentions(Player player, String message, List<TagResolver> resolvers) {
-        boolean requireSymbol = plugin.getConfig().getBoolean("chat-settings.mentions.require-symbol", false);
-        String symbol = plugin.getConfig().getString("chat-settings.mentions.symbol", "@");
-        String mentionFormat = plugin.getConfig().getString("chat-settings.mentions.format", "<yellow>%player%</yellow>");
-        // Ensure mention format is MiniMessage (convert & codes if config uses them)
-        mentionFormat = ColorUtils.convertLegacyAndHex(mentionFormat);
+    private String processEmojis(String message, List<TagResolver> resolvers) {
+        ConfigurationSection emojiSection = plugin.getConfig().getConfigurationSection("chat-settings.emojis.list");
+        if (emojiSection == null) return message;
 
-        List<Player> onlinePlayers = new ArrayList<>(Bukkit.getOnlinePlayers());
-        // Sort by display name length (descending) so longer matches take priority
-        // Display name may include prefix (e.g., "[Admin] Fabian")
-        onlinePlayers.sort((p1, p2) -> Integer.compare(
-                org.bukkit.ChatColor.stripColor(p2.getDisplayName()).length(),
-                org.bukkit.ChatColor.stripColor(p1.getDisplayName()).length()));
+        int emojiIndex = 0;
+        for (String key : emojiSection.getKeys(false)) {
+            if (key == null || key.isEmpty()) continue;
+            String emojiValue = emojiSection.getString(key);
+            if (emojiValue == null) continue;
 
-        int mentionIndex = 0;
-        for (Player target : onlinePlayers) {
-            // Skip the sender: you cannot tag yourself
-            if (target.equals(player)) continue;
+            // Also match escaped version in case miniMessage.escapeTags turned "<3" into "\<3"
+            String escapedKey = miniMessage.escapeTags(key);
+            boolean hasNormal = message.contains(key);
+            boolean hasEscaped = !escapedKey.equals(key) && message.contains(escapedKey);
+            if (!hasNormal && !hasEscaped) continue;
 
-            String name = target.getName();
-            // Also try the display name (stripped of color codes), which may include prefix
-            String strippedDisplay = org.bukkit.ChatColor.stripColor(target.getDisplayName());
-
-            // Try the LONGER match first (display name with prefix)
-            String matchText = strippedDisplay.length() > name.length() ? strippedDisplay : name;
-
-            String trigger = requireSymbol ? Pattern.quote(symbol + matchText) : "\\b" + Pattern.quote(matchText) + "\\b";
-            Pattern pattern = Pattern.compile(trigger, Pattern.CASE_INSENSITIVE);
-            Matcher matcher = pattern.matcher(message);
-            if (matcher.find()) {
-                // Build the mention Component directly via Adventure API
-                Component mentionComp = buildMentionComponent(mentionFormat, matchText);
-                String placeholderName = IPC_PREFIX + "m" + (mentionIndex++);
-                resolvers.add(Placeholder.component(placeholderName, mentionComp));
-                message = matcher.replaceAll(Matcher.quoteReplacement("<" + placeholderName + ">"));
-
-                // Play mention sound for the target
-                playMentionSound(target);
-                continue;
+            Component emojiComp;
+            try {
+                emojiComp = miniMessage.deserialize(ColorUtils.convertLegacyAndHex(emojiValue));
+            } catch (Exception e) {
+                emojiComp = Component.text(emojiValue);
             }
 
-            // Also try just the player name (without prefix)
-            if (!matchText.equals(name)) {
-                String nameTrigger = requireSymbol ? Pattern.quote(symbol + name) : "\\b" + Pattern.quote(name) + "\\b";
-                Pattern namePattern = Pattern.compile(nameTrigger, Pattern.CASE_INSENSITIVE);
-                Matcher nameMatcher = namePattern.matcher(message);
-                if (nameMatcher.find()) {
-                    Component mentionComp = buildMentionComponent(mentionFormat, name);
-                    String placeholderName = IPC_PREFIX + "m" + (mentionIndex++);
-                    resolvers.add(Placeholder.component(placeholderName, mentionComp));
-                    message = nameMatcher.replaceAll(Matcher.quoteReplacement("<" + placeholderName + ">"));
+            String placeholderName = IPC_PREFIX + "e" + (emojiIndex++);
+            resolvers.add(Placeholder.component(placeholderName, emojiComp));
+            String replacement = "<" + placeholderName + ">";
 
-                    playMentionSound(target);
-                }
+            if (hasEscaped) {
+                message = replaceOutsideTags(message, escapedKey, replacement);
+            }
+            if (hasNormal) {
+                message = replaceOutsideTags(message, key, replacement);
             }
         }
         return message;
     }
 
-    /**
-     * Builds a mention Component by parsing the mention format with MiniMessage
-     * and replacing %player% with the actual name. The format is a simple
-     * color/style string (no complex nested tags), so MiniMessage parsing is safe here.
-     */
+    private String replaceOutsideTags(String text, String target, String replacement) {
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        while (i < text.length()) {
+            if (text.charAt(i) == '<') {
+                int close = text.indexOf('>', i);
+                if (close != -1) {
+                    out.append(text, i, close + 1);
+                    i = close + 1;
+                    continue;
+                }
+            }
+            if (text.startsWith(target, i)) {
+                out.append(replacement);
+                i += target.length();
+            } else {
+                out.append(text.charAt(i));
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    // ──────────────────────────────────────────────────────
+    //  MENTIONS (Component-based, ignores <...> tags)
+    // ──────────────────────────────────────────────────────
+    private String processMentions(Player player, String message, List<TagResolver> resolvers) {
+        boolean requireSymbol = plugin.getConfig().getBoolean("chat-settings.mentions.require-symbol", false);
+        String symbol = plugin.getConfig().getString("chat-settings.mentions.symbol", "@");
+        String mentionFormat = plugin.getConfig().getString("chat-settings.mentions.format", "<yellow>%player%</yellow>");
+        mentionFormat = ColorUtils.convertLegacyAndHex(mentionFormat);
+
+        List<Player> onlinePlayers = new ArrayList<>(Bukkit.getOnlinePlayers());
+        onlinePlayers.sort((p1, p2) -> Integer.compare(p2.getName().length(), p1.getName().length()));
+
+        int mentionIndex = 0;
+        for (Player target : onlinePlayers) {
+            if (target.equals(player)) continue;
+
+            String name = target.getName();
+            String trigger = requireSymbol ? Pattern.quote(symbol + name) : "\\b" + Pattern.quote(name) + "\\b";
+            Pattern pattern = Pattern.compile(trigger, Pattern.CASE_INSENSITIVE);
+
+            String placeholderName = IPC_PREFIX + "m" + mentionIndex;
+            String updated = replacePatternOutsideTags(message, pattern, "<" + placeholderName + ">");
+            if (!updated.equals(message)) {
+                Component mentionComp = buildMentionComponent(mentionFormat, name);
+                resolvers.add(Placeholder.component(placeholderName, mentionComp));
+                mentionIndex++;
+                message = updated;
+
+                // Folia & async-safe sound playback
+                SchedulerUtil.runForPlayer(plugin, target, () -> playMentionSound(target));
+            }
+        }
+        return message;
+    }
+
+    private String replacePatternOutsideTags(String text, Pattern pattern, String replacement) {
+        StringBuilder out = new StringBuilder();
+        int idx = 0;
+        Matcher tagMatcher = MINIMESSAGE_TAG_PATTERN.matcher(text);
+        while (tagMatcher.find()) {
+            String segment = text.substring(idx, tagMatcher.start());
+            if (!segment.isEmpty()) {
+                out.append(pattern.matcher(segment).replaceAll(Matcher.quoteReplacement(replacement)));
+            }
+            out.append(tagMatcher.group());
+            idx = tagMatcher.end();
+        }
+        if (idx < text.length()) {
+            String tail = text.substring(idx);
+            out.append(pattern.matcher(tail).replaceAll(Matcher.quoteReplacement(replacement)));
+        }
+        return out.toString();
+    }
+
     private Component buildMentionComponent(String mentionFormat, String playerName) {
         String resolved = mentionFormat.replace("%player%", playerName);
         try {
             return miniMessage.deserialize(resolved);
         } catch (Exception e) {
-            // Fallback: plain colored name
-            DebugLogger.debug("ChatListener", "Failed to parse mention format, using fallback: " + resolved, e);
-            return Component.text(playerName, net.kyori.adventure.text.format.NamedTextColor.YELLOW);
+            plugin.getDebugLogger().debug("ChatListener", "Failed to parse mention format, using fallback: " + resolved, e);
+            return Component.text(playerName, NamedTextColor.YELLOW);
         }
     }
 
-    /**
-     * Plays the mention sound for a target player.
-     */
     private void playMentionSound(Player target) {
-        try {
-            org.bukkit.Sound sound = org.bukkit.Sound.valueOf(plugin.getConfig().getString("chat-settings.mentions.sound", "ENTITY_EXPERIENCE_ORB_PICKUP"));
-            float vol = (float) plugin.getConfig().getDouble("chat-settings.mentions.volume", 1.0);
-            float pitch = (float) plugin.getConfig().getDouble("chat-settings.mentions.pitch", 1.5);
-            target.playSound(target.getLocation(), sound, vol, pitch);
-        } catch (Exception ignored) {}
+        if (!target.isOnline()) return;
+        String soundName = plugin.getConfig().getString("chat-settings.mentions.sound", "ENTITY_EXPERIENCE_ORB_PICKUP");
+        float vol = (float) plugin.getConfig().getDouble("chat-settings.mentions.volume", 1.0);
+        float pitch = (float) plugin.getConfig().getDouble("chat-settings.mentions.pitch", 1.5);
+        SoundUtil.play(target, soundName, vol, pitch);
     }
 
     // ──────────────────────────────────────────────────────
-    //  AUTO-LINKS (Component-based — bypasses MiniMessage string parsing)
+    //  AUTO-LINKS (Component-based)
     // ──────────────────────────────────────────────────────
-    /**
-     * Processes URLs in the message and makes them clickable.
-     * Instead of embedding MiniMessage click/hover strings (which may fail to parse),
-     * builds link Components directly via Adventure API and injects them as placeholders.
-     *
-     * @param message   the chat message (modified — URLs replaced with placeholders)
-     * @param resolvers list to which link Component placeholders are added
-     * @return the modified message with URLs replaced by placeholders
-     */
     private String processAutoLinks(String message, List<TagResolver> resolvers) {
         Matcher urlMatcher = URL_PATTERN.matcher(message);
         StringBuffer sb = new StringBuffer();
         boolean isPaper = ColorUtils.isPaperAdventureAvailable();
         int linkIndex = 0;
 
-        // Build hover Component from config (parse once, reuse for all links)
         Component hoverComp = buildLinkHoverComponent();
 
         while (urlMatcher.find()) {
             String url = urlMatcher.group();
-            String clickUrl = url.startsWith("http") ? url : "http://" + url;
+            String clickUrl = url.toLowerCase().startsWith("http") ? url : "https://" + url;
 
-            // Build link Component directly via Adventure API
             Component linkComp;
             if (isPaper && hoverComp != null) {
                 linkComp = Component.text(url)
@@ -525,17 +569,15 @@ public class ChatListener implements Listener {
                                 .clickEvent(ClickEvent.openUrl(clickUrl))
                                 .hoverEvent(HoverEvent.showText(hoverComp)));
             } else if (isPaper) {
-                // Paper but no hover configured
                 linkComp = Component.text(url)
                         .style(Style.style()
                                 .decoration(TextDecoration.UNDERLINED, TextDecoration.State.TRUE)
                                 .clickEvent(ClickEvent.openUrl(clickUrl)));
             } else {
-                // Spigot: no click/hover support, just underline and color
                 linkComp = Component.text(url)
                         .style(Style.style()
                                 .decoration(TextDecoration.UNDERLINED, TextDecoration.State.TRUE)
-                                .color(net.kyori.adventure.text.format.NamedTextColor.BLUE));
+                                .color(NamedTextColor.BLUE));
             }
 
             String placeholderName = IPC_PREFIX + "l" + (linkIndex++);
@@ -546,10 +588,6 @@ public class ChatListener implements Listener {
         return sb.toString();
     }
 
-    /**
-     * Builds the hover Component for links from config.
-     * Parsed once and reused for all links in the message.
-     */
     private Component buildLinkHoverComponent() {
         String linkHoverStr = plugin.getConfig().getString("chat-settings.auto-links.hover-text", "");
         if (linkHoverStr == null || linkHoverStr.isEmpty()) return null;
@@ -557,21 +595,17 @@ public class ChatListener implements Listener {
         try {
             return miniMessage.deserialize(linkHoverStr);
         } catch (Exception e) {
-            DebugLogger.debug("ChatListener", "Failed to parse link hover text, using plain text", e);
+            plugin.getDebugLogger().debug("ChatListener", "Failed to parse link hover text, using plain text", e);
             return Component.text("Click to visit the link!");
         }
     }
 
     // ──────────────────────────────────────────────────────
-    //  INTERACTIVE NAME (hover/click on player name)
+    //  INTERACTIVE NAME
     // ──────────────────────────────────────────────────────
-    /**
-     * Builds the hover Component for interactive player names from config lines.
-     */
     private Component buildInteractiveNameHover(Player player, List<String> hoverLines) {
         if (hoverLines == null || hoverLines.isEmpty()) return null;
 
-        // Parse all hover lines as MiniMessage and combine with newlines
         List<Component> lines = new ArrayList<>();
         for (String line : hoverLines) {
             String resolved = line.replace("%player_name%", player.getName());
@@ -586,7 +620,6 @@ public class ChatListener implements Listener {
 
         if (lines.size() == 1) return lines.get(0);
 
-        // Combine multiple lines with newline
         net.kyori.adventure.text.TextComponent.Builder builder = Component.text();
         for (int i = 0; i < lines.size(); i++) {
             if (i > 0) builder.append(Component.newline());
@@ -597,14 +630,11 @@ public class ChatListener implements Listener {
 
     private String applyInteractiveName(String format, Player player, TagResolver[] nameResolverHolder) {
         List<String> hoverLines = plugin.getConfig().getStringList("chat-settings.interactive-name.hover-text");
-        // Resolve placeholders in hover lines (so %vault_prefix%, %player_ping% etc. work)
         String playerName = player.getName();
         String clickValue = plugin.getConfig().getString("chat-settings.interactive-name.click-value", "/msg %player_name% ");
 
-        // Build hover Component directly via Adventure API
         Component hoverComp = buildInteractiveNameHover(player, hoverLines);
 
-        // Build click event
         String resolvedClickValue = clickValue.replace("%player_name%", playerName);
         String clickAction = plugin.getConfig().getString("chat-settings.interactive-name.click-action", "SUGGEST_COMMAND");
 
@@ -619,21 +649,17 @@ public class ChatListener implements Listener {
             case "COPY_TO_CLIPBOARD":
                 clickEvent = ClickEvent.copyToClipboard(resolvedClickValue);
                 break;
-            default: // SUGGEST_COMMAND
+            default:
                 clickEvent = ClickEvent.suggestCommand(resolvedClickValue);
                 break;
         }
 
-        // Build the name Component with hover and click
         Component nameComp = Component.text(playerName)
                 .style(Style.style()
                         .hoverEvent(hoverComp != null ? HoverEvent.showText(hoverComp) : null)
                         .clickEvent(clickEvent));
 
-        // Replace %player_name% in format with a MiniMessage placeholder
-        // We use a unique placeholder name and pass the Component via TagResolver
         String placeholderName = IPC_PREFIX + "name";
-        // FIX C2: pass resolver via caller-provided holder instead of instance field.
         TagResolver resolver = Placeholder.component(placeholderName, nameComp);
         if (nameResolverHolder != null && nameResolverHolder.length > 0) {
             nameResolverHolder[0] = resolver;
@@ -644,50 +670,30 @@ public class ChatListener implements Listener {
     // ──────────────────────────────────────────────────────
     //  FINAL COMPONENT BUILDER
     // ──────────────────────────────────────────────────────
-    /**
-     * Builds the final chat Component by:
-     *   1. Replacing %player_name% in the format string
-     *   2. Applying PlaceholderAPI for any %placeholder% patterns
-     *   3. Converting any legacy/hex codes to MiniMessage format
-     *   4. Injecting the message and all interactive Component placeholders
-     *   5. Deserializing via MiniMessage to produce the final Component
-     *
-     * @param extraResolvers additional TagResolvers for links, mentions, item tags, etc.
-     * @param interactiveNameResolver resolver for the interactive player name (null if not enabled)
-     */
     private Component buildFinalComponent(Player player, String format, String message,
-                                          boolean parseMiniInMessage, List<TagResolver> extraResolvers,
+                                          List<TagResolver> extraResolvers,
                                           TagResolver interactiveNameResolver) {
-        // Replace built-in placeholders (only if not already replaced by interactive name)
         if (interactiveNameResolver == null) {
             String playerName = player != null ? player.getName() : "Console";
             format = format.replace("%player_name%", playerName);
         }
 
-        // Apply PlaceholderAPI (if available) for remaining %placeholder% patterns
         format = ColorUtils.applyPapi(player, format);
-
-        // Convert any legacy &-codes and hex to MiniMessage tags in the FORMAT
         format = ColorUtils.convertLegacyAndHex(format);
-
-        // Replace {message} with MiniMessage placeholder
         format = format.replace("{message}", "<message>");
 
-        // The message now contains:
-        // - Player text with legacy/hex already converted (step 4.6 in pipeline)
-        // - System-generated MiniMessage placeholders for links, mentions, item tags
-        // - Safe MiniMessage color/style tags
-        // Parse directly — do NOT run convertLegacyAndHex here as it would
-        // corrupt system tags and URL query parameters.
+        TagResolver[] extraArray = extraResolvers != null
+                ? extraResolvers.toArray(new TagResolver[0])
+                : new TagResolver[0];
+
         Component messageComponent;
         try {
-            messageComponent = miniMessage.deserialize(message);
+            messageComponent = miniMessage.deserialize(message, extraArray);
         } catch (Exception e) {
-            DebugLogger.debug("ChatListener", "Failed to parse message MiniMessage, using plain text", e);
+            plugin.getDebugLogger().debug("ChatListener", "Failed to parse message MiniMessage, using plain text", e);
             messageComponent = Component.text(message);
         }
 
-        // Collect ALL TagResolvers: message placeholder + interactive elements + name
         List<TagResolver> allResolvers = new ArrayList<>();
         allResolvers.add(Placeholder.component("message", messageComponent));
         if (extraResolvers != null) {
@@ -700,19 +706,11 @@ public class ChatListener implements Listener {
         try {
             return miniMessage.deserialize(format, allResolvers.toArray(new TagResolver[0]));
         } catch (Exception e) {
-            DebugLogger.debug("ChatListener", "Failed to parse format with resolvers, attempting fallback", e);
-            // Fallback: return just the message component
+            plugin.getDebugLogger().debug("ChatListener", "Failed to parse format with resolvers, attempting fallback", e);
             return messageComponent;
         }
     }
 
-    /**
-     * Protects & characters inside URL patterns from being converted to color codes
-     * by convertLegacyAndHex. Uses \u0000 as a temporary placeholder that is
-     * restored after conversion.
-     * Example: https://example.com?a=1&b=2
-     *          becomes: https://example.com?a=1\u0000b=2
-     */
     private String protectAmpersandsInUrls(String text) {
         Matcher urlMatcher = URL_PATTERN.matcher(text);
         StringBuffer sb = new StringBuffer();

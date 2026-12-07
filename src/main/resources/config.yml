@@ -16,7 +16,6 @@
 #   MiniMessage: <red>, <gold>, <bold>, <italic>, <gradient:#ff0000:#00ff00>
 #   Legacy:      &c, &6, &l, &o, etc.
 #   Hex:         &#FF0000 or <#FF0000>
-#   BBCode:      [BOLD], [COLOR=#FF0000], [italic], [underline], [strike]
 #   HTML Short:  <b>, <i>, <u>, <s> (auto-converted to MiniMessage)
 #
 # Requires: PlaceholderAPI + Vault expansion for placeholders like %vault_prefix%
@@ -27,7 +26,7 @@
 
 # Internal config version. DO NOT CHANGE!
 # If this is lower than the plugin's version, the config will auto-update.
-config-code: 7
+config-code: 8
 
 # Enable debug logging in console (useful for troubleshooting)
 debug: false
@@ -104,8 +103,7 @@ join-leave:
 
   first-join:
     enabled: true
-    # Special message for first-time players.
-    # Shown BEFORE the regular join message.
+    # Special message for first-time players (shown instead of the regular join message).
     message: "<dark_gray>[<gold>★<dark_gray>] <gradient:#ffaa00:#ffff55><bold>%player_name%</bold></gradient> <yellow>joined the server for the first time! Welcome!"
 
 # ========================================================= #
@@ -272,6 +270,16 @@ chat-settings:
     # Supports MiniMessage colors and %prefix% placeholder.
     # Leave empty ("") to send nothing (silent cancellation).
     unknown-command: "%prefix% <red>Command not found: <yellow>/%command%</yellow>. Use <aqua>/xchat help</aqua> to see available commands."
+    # Commands ignored by friendly unknown-command check (e.g. proxy commands handled by BungeeCord/Velocity).
+    ignored-commands:
+      - "server"
+      - "lobby"
+      - "hub"
+      - "glist"
+      - "send"
+      - "find"
+      - "alert"
+      - "end"
 
 # ========================================================= #
 #                   Filters & Moderation                    #
@@ -375,8 +383,8 @@ broadcast-settings:
 # Used with the /chatlog or /history command.
 chat-history:
   enabled: true
-  # Date/time format. Uses Java SimpleDateFormat.
-  # Docs: https://docs.oracle.com/javase/8/docs/api/java/text/SimpleDateFormat.html
+  # Date/time format. Uses Java DateTimeFormatter.
+  # Docs: https://docs.oracle.com/en/java/javase/11/docs/api/java.base/java/time/format/DateTimeFormatter.html
   timestamp-format: "yyyy-MM-dd HH:mm:ss"
   # Maximum messages saved per player in memory.
   max-messages: 100

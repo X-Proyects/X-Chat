@@ -1,9 +1,10 @@
 name: X-Chat
-version: 1.5
+version: 1.5.1
 main: com.fabian.xchat.XChat
 api-version: 1.16
 folia-supported: true
-softdepend: [PlaceholderAPI, Vault]
+depend: [X-API]
+softdepend: [PlaceholderAPI]
 authors: [Fabian]
 website: https://xproyects.qzz.io
 description: "A plugin to easily manage chat."
@@ -22,5 +23,71 @@ permissions:
     description: Allows use of the /xchat forcemessages command.
     default: op
   xchat.colors:
-    description: Allows use of colors in chat.
+    description: Allows use of all color types in chat.
+    default: op
+  xchat.tags.all:
+    description: Allows use of all dynamic and interactive MiniMessage tags.
+    default: op
+  xchat.tags.use:
+    description: Allows use of [ping] and [pos] tags.
+    default: true
+  xchat.item.show:
+    description: Allows use of [item] tag in chat.
+    default: true
+  xchat.tags.click:
+    description: Allows click MiniMessage tags in chat.
+    default: op
+  xchat.tags.hover:
+    description: Allows hover MiniMessage tags in chat.
+    default: op
+  xchat.tags.insert:
+    description: Allows insert MiniMessage tags in chat.
+    default: op
+  xchat.tags.font:
+    description: Allows font MiniMessage tags in chat.
+    default: op
+  xchat.placeholders:
+    description: Allows PlaceholderAPI placeholders inside chat messages.
+    default: op
+  xchat.emojis:
+    description: Allows custom chat emojis.
+    default: true
+  xchat.command.clear:
+    description: Allows clearing chat.
+    default: op
+  xchat.command.spy:
+    description: Allows toggling SocialSpy.
+    default: op
+  xchat.command.ignore:
+    description: Allows ignoring players.
+    default: true
+  xchat.command.sudo:
+    description: Allows forcing players to run commands or chat.
+    default: op
+  xchat.command.history:
+    description: Allows viewing player chat logs.
+    default: op
+  xchat.command.broadcast:
+    description: Allows sending global broadcasts.
+    default: op
+  xchat.exempt.sudo:
+    description: Exempts player from being sudoed.
+    default: op
+  xchat.bypass.exempt:
+    description: Bypasses sudo exemption.
+    default: op
+  xchat.bypass.spam:
+    description: Bypasses anti-spam filter.
+    default: op
+  xchat.bypass.caps:
+    description: Bypasses anti-caps filter.
+    default: op
+  xchat.bypass.advertising:
+    description: Bypasses anti-advertising filter.
+    default: op
+  xchat.bypass.blocked-words:
+    description: Bypasses blocked words censor filter.
+    default: op
+  xchat.bypass.grammar:
+    description: Bypasses auto-grammar formatting.
     default: op

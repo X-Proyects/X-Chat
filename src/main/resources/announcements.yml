@@ -15,7 +15,7 @@ settings:
   # Should announcements be sent in random order instead of sequentially?
   random-order: false
   
-  # Global prefix for all announcements
+  # Global prefix usable in announcement lines via {prefix}
   prefix: "<dark_gray>[<yellow><bold>Broadcast</bold></yellow>]<dark_gray> "
 
 # List of announcements. You can add as many as you want.

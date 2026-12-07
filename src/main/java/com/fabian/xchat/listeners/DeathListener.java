@@ -2,24 +2,29 @@ package com.fabian.xchat.listeners;
 
 import com.fabian.xchat.XChat;
 import com.fabian.xchat.utils.ColorUtils;
-import com.fabian.xchat.utils.DebugLogger;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
+import org.bukkit.Material;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.projectiles.ProjectileSource;
 
 public class DeathListener implements Listener {
 
     private final XChat plugin;
 
-    // Guardamos el último atacante del jugador para usarlo en la muerte
     public DeathListener(XChat plugin) {
         this.plugin = plugin;
     }
@@ -27,7 +32,7 @@ public class DeathListener implements Listener {
     @EventHandler(priority = EventPriority.HIGH)
     public void onDeath(PlayerDeathEvent event) {
         Player player = event.getEntity();
-        DebugLogger.debug("DeathListener", "Processing death for " + player.getName());
+        plugin.getDebugLogger().debug("DeathListener", "Processing death for " + player.getName());
         EntityDamageByEntityEvent lastDamage = (player.getLastDamageCause() instanceof EntityDamageByEntityEvent)
                 ? (EntityDamageByEntityEvent) player.getLastDamageCause()
                 : null;
@@ -35,15 +40,17 @@ public class DeathListener implements Listener {
         String message = resolveDeathMessage(player, lastDamage);
 
         if (message != null && !message.isEmpty()) {
-            event.setDeathMessage(null); // Cancel default death message
-            String legacy = ColorUtils.toLegacyString(ColorUtils.format(player, message));
-            for (Player p : Bukkit.getOnlinePlayers()) p.sendMessage(legacy);
-            Bukkit.getConsoleSender().sendMessage(legacy);
+            event.setDeathMessage(null);
+            Component comp = ColorUtils.format(player, message);
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                ColorUtils.sendComponent(p, comp);
+            }
+            Bukkit.getConsoleSender().sendMessage(ChatColor.stripColor(ColorUtils.toLegacyString(comp)));
         }
     }
 
     private String resolveDeathMessage(Player player, EntityDamageByEntityEvent lastDamage) {
-        org.bukkit.event.entity.EntityDamageEvent.DamageCause cause =
+        EntityDamageEvent.DamageCause cause =
                 player.getLastDamageCause() != null ? player.getLastDamageCause().getCause() : null;
 
         if (cause == null) return getMsg("generic.message", player, null, null);
@@ -84,7 +91,7 @@ public class DeathListener implements Listener {
             case ENTITY_EXPLOSION:
                 return handleExplosion(player, lastDamage);
 
-            case CONTACT: // Cactus, berries
+            case CONTACT:
                 return getMsg("cactus.message", player, null, null);
 
             case LIGHTNING:
@@ -112,7 +119,7 @@ public class DeathListener implements Listener {
             Player killer = (Player) damager;
             killerName = killer.getName();
             ItemStack hand = killer.getInventory().getItemInMainHand();
-            if (hand.getType() != org.bukkit.Material.AIR) {
+            if (hand != null && hand.getType() != Material.AIR) {
                 ItemMeta meta = hand.getItemMeta();
                 weaponName = (meta != null && meta.hasDisplayName()) ? meta.getDisplayName()
                         : capitalize(hand.getType().name().replace("_", " ").toLowerCase());
@@ -120,13 +127,15 @@ public class DeathListener implements Listener {
             String key = weaponName != null ? "pvp.with-weapon" : "pvp.without-weapon";
             return getMsg(key, dead, killerName, weaponName);
         } else {
-            // Mob kill - try to extract weapon for armed mobs (skeletons, pillagers, etc.)
-            if (damager instanceof org.bukkit.entity.LivingEntity) {
-                ItemStack mobHand = ((org.bukkit.entity.LivingEntity) damager).getEquipment().getItemInMainHand();
-                if (mobHand.getType() != org.bukkit.Material.AIR) {
-                    ItemMeta meta = mobHand.getItemMeta();
-                    weaponName = (meta != null && meta.hasDisplayName()) ? meta.getDisplayName()
-                            : capitalize(mobHand.getType().name().replace("_", " ").toLowerCase());
+            if (damager instanceof LivingEntity) {
+                EntityEquipment equipment = ((LivingEntity) damager).getEquipment();
+                if (equipment != null) {
+                    ItemStack mobHand = equipment.getItemInMainHand();
+                    if (mobHand != null && mobHand.getType() != Material.AIR) {
+                        ItemMeta meta = mobHand.getItemMeta();
+                        weaponName = (meta != null && meta.hasDisplayName()) ? meta.getDisplayName()
+                                : capitalize(mobHand.getType().name().replace("_", " ").toLowerCase());
+                    }
                 }
             }
             String key = weaponName != null ? "mob.with-weapon" : "mob.without-weapon";
@@ -139,7 +148,7 @@ public class DeathListener implements Listener {
 
         Entity damager = event.getDamager();
         if (damager instanceof Projectile) {
-            org.bukkit.projectiles.ProjectileSource shooter = ((Projectile) damager).getShooter();
+            ProjectileSource shooter = ((Projectile) damager).getShooter();
             if (shooter instanceof Player) {
                 String killerName = ((Player) shooter).getName();
                 return getMsg("projectile.by-player", dead, killerName, null);
@@ -172,7 +181,11 @@ public class DeathListener implements Listener {
         if (s == null || s.isEmpty()) return s;
         String[] words = s.split(" ");
         StringBuilder sb = new StringBuilder();
-        for (String w : words) sb.append(Character.toUpperCase(w.charAt(0))).append(w.substring(1)).append(" ");
+        for (String w : words) {
+            if (!w.isEmpty()) {
+                sb.append(Character.toUpperCase(w.charAt(0))).append(w.substring(1)).append(" ");
+            }
+        }
         return sb.toString().trim();
     }
 }

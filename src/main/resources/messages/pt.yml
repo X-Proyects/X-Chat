@@ -54,6 +54,7 @@ command-help:
   - " <gray>»</gray> <aqua>/xchat version</aqua> <dark_gray>-</dark_gray> <gray>Mostra a versão do plugin.</gray>"
   - " <gray>»</gray> <aqua>/xchat update</aqua> <dark_gray>-</dark_gray> <gray>Verifica atualizações.</gray>"
   - " <gray>»</gray> <aqua>/xchat locate <idioma></aqua> <dark_gray>-</dark_gray> <gray>Muda o idioma do plugin.</gray>"
+  - " <gray>»</gray> <aqua>/xchat debug</aqua> <dark_gray>-</dark_gray> <gray>Ativa ou desativa o modo debug.</gray>"
   - "<dark_gray><strikethrough>                                                  "
 
 # Atualizações

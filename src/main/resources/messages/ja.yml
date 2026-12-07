@@ -54,6 +54,7 @@ command-help:
   - " <gray>»</gray> <aqua>/xchat version</aqua> <dark_gray>-</dark_gray> <gray>プラグインのバージョンを表示します。</gray>"
   - " <gray>»</gray> <aqua>/xchat update</aqua> <dark_gray>-</dark_gray> <gray>アップデートを確認します。</gray>"
   - " <gray>»</gray> <aqua>/xchat locate <言語></aqua> <dark_gray>-</dark_gray> <gray>プラグインの言語を変更します。</gray>"
+  - " <gray>»</gray> <aqua>/xchat debug</aqua> <dark_gray>-</dark_gray> <gray>デバッグログを切り替えます。</gray>"
   - "<dark_gray><strikethrough>                                                  "
 
 # アップデート

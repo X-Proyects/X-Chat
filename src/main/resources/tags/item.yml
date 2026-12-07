@@ -12,8 +12,13 @@ triggers:
   - "[hand]"
   - "[show]"
 
-display-format: "<hover:show_text:'{item_hover}'><gold>[<yellow>{item_name} <gray>x{item_amount}</gray></yellow>]</gold></hover>"
+# Hover is automatically attached from hover-format below.
+display-format: "<gold>[<yellow>{item_name} <gray>x{item_amount}</gray></yellow>]</gold>"
 empty-hand: "<gray>[Empty Hand]</gray>"
+
+# Optional click action on the item tag: SUGGEST_COMMAND, RUN_COMMAND, COPY_TO_CLIPBOARD (or "" to disable)
+click-action: ""
+click-value: ""
 
 hover-format:
   - "<white><bold>{item_name}</bold>"

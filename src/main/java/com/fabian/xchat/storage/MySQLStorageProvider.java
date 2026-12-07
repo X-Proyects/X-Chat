@@ -1,7 +1,6 @@
 package com.fabian.xchat.storage;
 
 import com.fabian.xchat.XChat;
-import com.fabian.xchat.utils.DebugLogger;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
@@ -17,14 +16,15 @@ import java.util.concurrent.ConcurrentHashMap;
 public class MySQLStorageProvider implements StorageProvider {
 
     private final XChat plugin;
-    private HikariDataSource dataSource;
+    private final HikariDataSource dataSource;
+    private volatile boolean connected = false;
 
     public MySQLStorageProvider(XChat plugin, String host, int port, String database,
-                               String username, String password) {
+                                String username, String password) {
         this.plugin = plugin;
         HikariConfig config = new HikariConfig();
         config.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/" + database
-                + "?useSSL=false&autoReconnect=true&utf8mb4");
+                + "?useSSL=false&autoReconnect=true&useUnicode=true&characterEncoding=UTF-8");
         config.setUsername(username);
         config.setPassword(password);
         config.setMaximumPoolSize(5);
@@ -36,14 +36,20 @@ public class MySQLStorageProvider implements StorageProvider {
 
     @Override
     public void init() {
-        DebugLogger.debug("MySQLStorage", "Connecting to MySQL...");
+        plugin.getDebugLogger().debug("MySQLStorage", "Connecting to MySQL...");
         try (Connection conn = dataSource.getConnection()) {
             createTables(conn);
-            DebugLogger.debug("MySQLStorage", "Connected to MySQL and tables verified");
+            connected = true;
+            plugin.getDebugLogger().debug("MySQLStorage", "Connected to MySQL and tables verified");
         } catch (SQLException e) {
+            connected = false;
             plugin.logError("Failed to connect to MySQL: " + e.getMessage());
-            DebugLogger.debug("MySQLStorage", "MySQL connection failed", e);
+            plugin.getDebugLogger().debug("MySQLStorage", "MySQL connection failed", e);
         }
+    }
+
+    public boolean isConnected() {
+        return connected && dataSource != null && !dataSource.isClosed();
     }
 
     private void createTables(Connection conn) throws SQLException {
@@ -88,9 +94,10 @@ public class MySQLStorageProvider implements StorageProvider {
 
     @Override
     public void shutdown() {
-        if (dataSource != null) {
+        connected = false;
+        if (dataSource != null && !dataSource.isClosed()) {
             dataSource.close();
-            DebugLogger.debug("MySQLStorage", "MySQL pool closed");
+            plugin.getDebugLogger().debug("MySQLStorage", "MySQL pool closed");
         }
     }
 
@@ -99,6 +106,7 @@ public class MySQLStorageProvider implements StorageProvider {
     @Override
     public Set<UUID> getIgnoredPlayers(UUID player) {
         Set<UUID> result = ConcurrentHashMap.newKeySet();
+        if (!isConnected()) return result;
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(
                      "SELECT ignored_uuid FROM xchat_ignored WHERE player_uuid = ?")) {
@@ -110,13 +118,14 @@ public class MySQLStorageProvider implements StorageProvider {
                 }
             }
         } catch (SQLException e) {
-            DebugLogger.debug("MySQLStorage", "Failed to load ignored players for " + player, e);
+            plugin.getDebugLogger().debug("MySQLStorage", "Failed to load ignored players for " + player, e);
         }
         return result;
     }
 
     @Override
     public boolean isIgnoring(UUID player, UUID target) {
+        if (!isConnected()) return false;
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(
                      "SELECT 1 FROM xchat_ignored WHERE player_uuid = ? AND ignored_uuid = ?")) {
@@ -132,14 +141,16 @@ public class MySQLStorageProvider implements StorageProvider {
 
     @Override
     public boolean toggleIgnore(UUID player, UUID target) {
+        if (!isConnected()) return false;
         try (Connection conn = dataSource.getConnection()) {
-            // Check if exists
             boolean exists;
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT 1 FROM xchat_ignored WHERE player_uuid = ? AND ignored_uuid = ?")) {
                 ps.setString(1, player.toString());
                 ps.setString(2, target.toString());
-                exists = ps.executeQuery().next();
+                try (ResultSet rs = ps.executeQuery()) {
+                    exists = rs.next();
+                }
             }
 
             if (exists) {
@@ -152,7 +163,7 @@ public class MySQLStorageProvider implements StorageProvider {
                 return false;
             } else {
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO xchat_ignored (player_uuid, ignored_uuid) VALUES (?, ?)")) {
+                        "INSERT IGNORE INTO xchat_ignored (player_uuid, ignored_uuid) VALUES (?, ?)")) {
                     ps.setString(1, player.toString());
                     ps.setString(2, target.toString());
                     ps.executeUpdate();
@@ -160,8 +171,24 @@ public class MySQLStorageProvider implements StorageProvider {
                 return true;
             }
         } catch (SQLException e) {
-            DebugLogger.debug("MySQLStorage", "Failed to toggle ignore", e);
+            plugin.getDebugLogger().debug("MySQLStorage", "Failed to toggle ignore", e);
             return false;
+        }
+    }
+
+    @Override
+    public void setIgnoring(UUID player, UUID target, boolean ignoring) {
+        if (!isConnected()) return;
+        String sql = ignoring
+                ? "INSERT IGNORE INTO xchat_ignored (player_uuid, ignored_uuid) VALUES (?, ?)"
+                : "DELETE FROM xchat_ignored WHERE player_uuid = ? AND ignored_uuid = ?";
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, player.toString());
+            ps.setString(2, target.toString());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            plugin.getDebugLogger().debug("MySQLStorage", "Failed to set ignore state", e);
         }
     }
 
@@ -169,6 +196,7 @@ public class MySQLStorageProvider implements StorageProvider {
 
     @Override
     public boolean isSpyEnabled(UUID player) {
+        if (!isConnected()) return false;
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(
                      "SELECT enabled FROM xchat_spy WHERE player_uuid = ?")) {
@@ -182,6 +210,7 @@ public class MySQLStorageProvider implements StorageProvider {
 
     @Override
     public void setSpyEnabled(UUID player, boolean enabled) {
+        if (!isConnected()) return;
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(
                      "INSERT INTO xchat_spy (player_uuid, enabled) VALUES (?, ?) " +
@@ -191,7 +220,7 @@ public class MySQLStorageProvider implements StorageProvider {
             ps.setBoolean(3, enabled);
             ps.executeUpdate();
         } catch (SQLException e) {
-            DebugLogger.debug("MySQLStorage", "Failed to set spy state", e);
+            plugin.getDebugLogger().debug("MySQLStorage", "Failed to set spy state", e);
         }
     }
 
@@ -199,6 +228,7 @@ public class MySQLStorageProvider implements StorageProvider {
 
     @Override
     public UUID getLastMessageTarget(UUID player) {
+        if (!isConnected()) return null;
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(
                      "SELECT target_uuid FROM xchat_reply WHERE player_uuid = ?")) {
@@ -215,6 +245,7 @@ public class MySQLStorageProvider implements StorageProvider {
 
     @Override
     public void setLastMessageTarget(UUID player, UUID target) {
+        if (!isConnected()) return;
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(
                      "INSERT INTO xchat_reply (player_uuid, target_uuid, updated_at) VALUES (?, ?, ?) " +
@@ -227,7 +258,7 @@ public class MySQLStorageProvider implements StorageProvider {
             ps.setLong(5, now);
             ps.executeUpdate();
         } catch (SQLException e) {
-            DebugLogger.debug("MySQLStorage", "Failed to set reply target", e);
+            plugin.getDebugLogger().debug("MySQLStorage", "Failed to set reply target", e);
         }
     }
 
@@ -235,6 +266,7 @@ public class MySQLStorageProvider implements StorageProvider {
 
     @Override
     public void saveChatLog(UUID playerUuid, String playerName, String serverName, String message) {
+        if (!isConnected()) return;
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(
                      "INSERT INTO xchat_chatlog (player_uuid, player_name, server_name, message, timestamp) VALUES (?, ?, ?, ?, ?)")) {
@@ -245,7 +277,7 @@ public class MySQLStorageProvider implements StorageProvider {
             ps.setLong(5, System.currentTimeMillis());
             ps.executeUpdate();
         } catch (SQLException e) {
-            DebugLogger.debug("MySQLStorage", "Failed to save chat log", e);
+            plugin.getDebugLogger().debug("MySQLStorage", "Failed to save chat log", e);
         }
     }
 

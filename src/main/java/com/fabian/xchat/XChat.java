@@ -1,42 +1,62 @@
 package com.fabian.xchat;
 
+import com.fabian.xapi.XAPI;
+import com.fabian.xapi.config.ConfigManager;
+import com.fabian.xapi.language.LanguageManager;
+import com.fabian.xapi.metrics.Metrics;
+import com.fabian.xapi.scheduler.SchedulerUtil;
+import com.fabian.xapi.update.UpdateChecker;
+import com.fabian.xapi.utils.DebugLogger;
+import com.fabian.xapi.utils.SoundUtil;
 import com.fabian.xchat.commands.CustomCommand;
 import com.fabian.xchat.commands.XChatCommand;
+import com.fabian.xchat.hooks.XChatExpansion;
 import com.fabian.xchat.listeners.ChatListener;
-import com.fabian.xchat.managers.*;
+import com.fabian.xchat.listeners.CommandHideListener;
+import com.fabian.xchat.listeners.DeathListener;
+import com.fabian.xchat.listeners.JoinLeaveListener;
+import com.fabian.xchat.listeners.UnknownCommandListener;
+import com.fabian.xchat.managers.BroadcastManager;
+import com.fabian.xchat.managers.ChatHistoryManager;
+import com.fabian.xchat.managers.DependencyManager;
+import com.fabian.xchat.managers.TagsManager;
 import com.fabian.xchat.messaging.MessagingService;
 import com.fabian.xchat.messaging.RedisMessagingService;
 import com.fabian.xchat.storage.*;
 import com.fabian.xchat.utils.ColorUtils;
-import com.fabian.xchat.utils.DebugLogger;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
-import org.bukkit.event.EventHandler;
 import org.bukkit.command.Command;
-import org.bukkit.entity.Player;
 import org.bukkit.command.CommandMap;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
 import java.lang.reflect.Field;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class XChat extends JavaPlugin {
 
     private static XChat instance;
 
-    // SpigotMC resource ID for the unified UpdateChecker
     private static final int SPIGOT_RESOURCE_ID = 135770;
+    private static final Pattern DANGEROUS_PM_TAG_PATTERN = Pattern.compile("<[/]?(?i)(click|hover|insert|font)[^>]*>");
 
-    // bStats (external bstats-bukkit library, shaded) — kept as X-Chat's metrics implementation
-    private org.bstats.bukkit.Metrics metrics;
+    private Metrics metrics;
+    private DebugLogger.Context debugLogger;
 
     public static XChat getInstance() {
         return instance;
@@ -58,148 +78,138 @@ public class XChat extends JavaPlugin {
     private ConfigManager configManager;
     private ChatHistoryManager chatHistoryManager;
     private BroadcastManager broadcastManager;
-    private DataManager dataManager;
     private TagsManager tagsManager;
+    private ChatListener chatListener;
     private StorageProvider storageProvider;
-    private RedisStorageProvider redisStorage; // kept reference for MessagingService
-    private MySQLStorageProvider mysqlStorage; // kept reference for 'both' mode shutdown
+    private RedisStorageProvider redisStorage;
+    private MySQLStorageProvider mysqlStorage;
     private MessagingService messagingService;
-    private com.fabian.xchat.utils.UpdateChecker updateChecker;
+    private UpdateChecker updateChecker;
     private DependencyManager dependencyManager;
     private FileConfiguration deathsConfig;
     private File deathsFile;
     private FileConfiguration formatsConfig;
     private File formatsFile;
-    private final Map<UUID, UUID> lastMessageTarget = new java.util.concurrent.ConcurrentHashMap<>();
-    private final Set<UUID> spyEnabled = java.util.concurrent.ConcurrentHashMap.newKeySet();
-    private final Map<UUID, Set<UUID>> ignoredPlayers = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private final Map<UUID, UUID> lastMessageTarget = new ConcurrentHashMap<>();
+    private final Set<UUID> spyEnabled = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, Set<UUID>> ignoredPlayers = new ConcurrentHashMap<>();
     private final List<Command> registeredCommands = new ArrayList<>();
 
-    // Cross-server player cache: name -> last heartbeat timestamp
-    private final Map<String, Long> crossServerPlayers = new java.util.concurrent.ConcurrentHashMap<>();
-    // Cross-server reply name cache: player UUID -> target name (for cross-server /r)
-    private final Map<UUID, String> crossServerReplyNames = new java.util.concurrent.ConcurrentHashMap<>();
-    // Task ID for player list heartbeat
-    private com.fabian.xchat.utils.SchedulerUtil.TaskWrapper playerListHeartbeatTask = null;
+    // Cross-server player caches
+    private final Map<String, Long> crossServerPlayers = new ConcurrentHashMap<>();
+    private final Map<String, UUID> crossServerPlayerUUIDs = new ConcurrentHashMap<>();
+    private final Map<UUID, String> crossServerPlayerNames = new ConcurrentHashMap<>();
+    private final Map<UUID, String> crossServerReplyNames = new ConcurrentHashMap<>();
+    private SchedulerUtil.TaskWrapper playerListHeartbeatTask = null;
 
     @Override
     public void onEnable() {
         instance = this;
 
-        // Unified debug system (X-Proyects canonical DebugLogger)
-        DebugLogger.init(this, "X-Chat");
-        DebugLogger.setDebug(getConfig().getBoolean("debug", false));
+        this.debugLogger = XAPI.createDebugLogger(this, "X-Chat");
+        this.debugLogger.setDebug(getConfig().getBoolean("debug", false));
 
         try {
-            // Initialize config managers first
-            this.configManager = new ConfigManager(this);
+            this.configManager = XAPI.createConfigManager(this, "config-code");
             loadDeathsConfig();
             loadFormatsConfig();
-            this.languageManager = new LanguageManager(this);
-            DebugLogger.debug("Config", "ConfigManager and LanguageManager initialized");
+            this.languageManager = createLanguageManager();
+            debugLogger.debug("Config", "ConfigManager and LanguageManager initialized");
         } catch (Exception e) {
-            DebugLogger.debug("Config", "Failed to initialize config managers", e);
+            debugLogger.debug("Config", "Failed to initialize config managers", e);
             e.printStackTrace();
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
 
-        // Load libraries before anything else
-        DebugLogger.debug("Dependency", "Initializing DependencyManager...");
+        debugLogger.debug("Dependency", "Initializing DependencyManager...");
         this.dependencyManager = new DependencyManager(this);
         this.dependencyManager.loadDependencies();
 
-        // Initialize remaining managers
         try {
             this.chatHistoryManager = new ChatHistoryManager(this);
-            DebugLogger.debug("Init", "ChatHistoryManager initialized");
+            debugLogger.debug("Init", "ChatHistoryManager initialized");
             this.broadcastManager = new BroadcastManager(this);
-            DebugLogger.debug("Init", "BroadcastManager initialized");
-            this.dataManager = new DataManager(this);
-            this.dataManager.loadIgnoredPlayers(this.ignoredPlayers);
+            debugLogger.debug("Init", "BroadcastManager initialized");
             this.tagsManager = new TagsManager(this);
-            DebugLogger.debug("Init", "TagsManager initialized");
+            debugLogger.debug("Init", "TagsManager initialized");
 
-            // Initialize cross-server storage
             initCrossServerStorage();
 
-            // Initialize ColorUtils with config (PAPI behavior, etc.)
-            com.fabian.xchat.utils.ColorUtils.init(getConfig());
+            ColorUtils.init(getConfig());
 
-            // Start cross-server player list sync
             if (messagingService != null && messagingService.isEnabled()) {
                 startPlayerListHeartbeat();
                 requestCrossServerPlayerList();
             }
 
-            // Register base command /xchat
             XChatCommand commandExecutor = new XChatCommand(this);
-            getCommand("xchat").setExecutor(commandExecutor);
-            getCommand("xchat").setTabCompleter(commandExecutor);
-            DebugLogger.debug("Command", "Base /xchat command registered");
+            if (getCommand("xchat") != null) {
+                getCommand("xchat").setExecutor(commandExecutor);
+                getCommand("xchat").setTabCompleter(commandExecutor);
+            }
+            debugLogger.debug("Command", "Base /xchat command registered");
 
-            // Register dynamic commands from config.yml
             registerDynamicCommands();
-            DebugLogger.debug("Command", "Dynamic commands registered");
+            debugLogger.debug("Command", "Dynamic commands registered");
 
-            // Register listeners
-            getServer().getPluginManager().registerEvents(new com.fabian.xchat.listeners.ChatListener(this), this);
-            getServer().getPluginManager().registerEvents(new com.fabian.xchat.listeners.JoinLeaveListener(this), this);
-            getServer().getPluginManager().registerEvents(new com.fabian.xchat.listeners.DeathListener(this), this);
-            getServer().getPluginManager().registerEvents(new com.fabian.xchat.listeners.UnknownCommandListener(this), this);
+            this.chatListener = new ChatListener(this);
+            getServer().getPluginManager().registerEvents(this.chatListener, this);
+            getServer().getPluginManager().registerEvents(new JoinLeaveListener(this), this);
+            getServer().getPluginManager().registerEvents(new DeathListener(this), this);
+            getServer().getPluginManager().registerEvents(new UnknownCommandListener(this), this);
 
-            // Hide own namespaced commands from tab-completion (1.13+)
             try {
                 Class.forName("org.bukkit.event.player.PlayerCommandSendEvent");
-                getServer().getPluginManager().registerEvents(new com.fabian.xchat.listeners.CommandHideListener(), this);
-                DebugLogger.debug("Init", "CommandHideListener registered");
+                getServer().getPluginManager().registerEvents(new CommandHideListener(this), this);
+                debugLogger.debug("Init", "CommandHideListener registered");
             } catch (ClassNotFoundException ignored) {}
 
-            DebugLogger.debug("Init", "All listeners registered");
+            debugLogger.debug("Init", "All listeners registered");
 
-            // PlaceholderAPI Integration
             if (getServer().getPluginManager().getPlugin("PlaceholderAPI") != null) {
-                DebugLogger.debug("PAPI", "PlaceholderAPI found, registering expansion");
-                new com.fabian.xchat.hooks.XChatExpansion(this).register();
+                debugLogger.debug("PAPI", "PlaceholderAPI found, registering expansion");
+                new XChatExpansion(this).register();
             } else {
-                DebugLogger.debug("PAPI", "PlaceholderAPI not found, skipping expansion");
+                debugLogger.debug("PAPI", "PlaceholderAPI not found, skipping expansion");
             }
 
         } catch (Exception e) {
-            DebugLogger.debug("Init", "Failed to initialize managers", e);
+            debugLogger.debug("Init", "Failed to initialize managers", e);
             e.printStackTrace();
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
 
-        // Check for updates
         if (getConfig().getBoolean("updates.check", true)) {
-            DebugLogger.debug("Update", "Update checker enabled, scheduling check");
-            this.updateChecker = new com.fabian.xchat.utils.UpdateChecker(this, SPIGOT_RESOURCE_ID, this::resolveUpdateMessage);
-            com.fabian.xchat.utils.SchedulerUtil.runAsyncDelayed(this, () -> updateChecker.checkForUpdates(), 100L);
+            debugLogger.debug("Update", "Update checker enabled, scheduling check");
+            this.updateChecker = XAPI.createUpdateChecker(this, SPIGOT_RESOURCE_ID, this::resolveUpdateMessage);
+            SchedulerUtil.runAsyncDelayed(this, () -> updateChecker.checkForUpdates(), 100L);
         }
 
-        // Register update notification listener
-        getServer().getPluginManager().registerEvents(new org.bukkit.event.Listener() {
+        getServer().getPluginManager().registerEvents(new Listener() {
             @EventHandler
-            public void onPlayerJoin(org.bukkit.event.player.PlayerJoinEvent event) {
-                org.bukkit.entity.Player player = event.getPlayer();
+            public void onPlayerJoin(PlayerJoinEvent event) {
+                Player player = event.getPlayer();
                 if (!player.isOp() && !player.hasPermission("xchat.admin")) return;
                 if (!getConfig().getBoolean("updates.notify-on-join", true)) return;
                 if (updateChecker == null) return;
                 if (updateChecker.isUpdateAvailable()) {
-                    DebugLogger.debug("UpdateListener", "Notifying admin " + player.getName() + " about update");
+                    debugLogger.debug("UpdateListener", "Notifying admin " + player.getName() + " about update");
                     String current = getDescription().getVersion();
                     String latest = updateChecker.getLatestVersion();
-                    player.sendMessage(net.md_5.bungee.api.ChatColor.translateAlternateColorCodes('&',
-                            "&8[&bX-Chat&8] &eA new version is available: &a" + latest + " &e(current: &c" + current + "&e)"));
-                    player.sendMessage(net.md_5.bungee.api.ChatColor.translateAlternateColorCodes('&',
-                            "&8[&bX-Chat&8] &7Download it at: &f" + updateChecker.getDownloadUrl()));
+                    String avail = languageManager.getMessage("update-available")
+                            .replace("%current%", current)
+                            .replace("%latest%", latest != null ? latest : "?");
+                    String dl = languageManager.getMessage("update-download")
+                            .replace("%url%", updateChecker.getDownloadUrl());
+                    ColorUtils.sendComponent(player, ColorUtils.format(player, avail));
+                    ColorUtils.sendComponent(player, ColorUtils.format(player, dl));
                 }
             }
         }, this);
 
-        // Initialize bStats Metrics
         setupMetrics();
 
         Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
@@ -247,7 +257,6 @@ public class XChat extends JavaPlugin {
     }
 
     public void registerDynamicCommands() {
-        // Desregistrar comandos previamente creados (para reloads)
         unregisterDynamicCommands();
 
         try {
@@ -264,8 +273,7 @@ public class XChat extends JavaPlugin {
             registerSingleDynamicCommand(commandMap, "chatlog", "chatlog");
             registerSingleDynamicCommand(commandMap, "broadcast", "broadcast");
 
-            // Sincronizar comandos con todos los clientes (jugadores online)
-            for (org.bukkit.entity.Player player : Bukkit.getOnlinePlayers()) {
+            for (Player player : Bukkit.getOnlinePlayers()) {
                 player.updateCommands();
             }
 
@@ -334,6 +342,15 @@ public class XChat extends JavaPlugin {
         return spyEnabled.contains(player);
     }
 
+    public void setSpy(UUID player, boolean enabled) {
+        if (player == null) return;
+        if (enabled) {
+            spyEnabled.add(player);
+        } else {
+            spyEnabled.remove(player);
+        }
+    }
+
     public boolean toggleSpy(UUID player) {
         if (spyEnabled.contains(player)) {
             spyEnabled.remove(player);
@@ -345,7 +362,7 @@ public class XChat extends JavaPlugin {
     }
 
     public boolean toggleIgnore(UUID player, UUID target) {
-        Set<UUID> ignored = ignoredPlayers.computeIfAbsent(player, k -> java.util.concurrent.ConcurrentHashMap.newKeySet());
+        Set<UUID> ignored = ignoredPlayers.computeIfAbsent(player, k -> ConcurrentHashMap.newKeySet());
         boolean result;
         if (ignored.contains(target)) {
             ignored.remove(target);
@@ -354,17 +371,38 @@ public class XChat extends JavaPlugin {
             ignored.add(target);
             result = true;
         }
-        saveIgnoredPlayers();
+        persistIgnoreChange(player, target, result);
         return result;
     }
 
+    public void loadPlayerIgnoreCache(UUID player, Set<UUID> ignored) {
+        if (player == null) return;
+        Set<UUID> set = ConcurrentHashMap.newKeySet();
+        if (ignored != null) {
+            set.addAll(ignored);
+        }
+        ignoredPlayers.put(player, set);
+    }
+
+    private void persistIgnoreChange(UUID player, UUID target, boolean ignoring) {
+        StorageProvider sp = this.storageProvider;
+        if (sp == null) return;
+        if (sp instanceof YamlStorageProvider) {
+            YamlStorageProvider yaml = (YamlStorageProvider) sp;
+            SchedulerUtil.runAsync(this, () -> yaml.setIgnoring(player, target, ignoring));
+        } else {
+            SchedulerUtil.runAsync(this, () -> sp.setIgnoring(player, target, ignoring));
+        }
+    }
+
     public void saveIgnoredPlayers() {
-        if (dataManager != null) {
-            dataManager.saveIgnoredPlayers(ignoredPlayers);
+        if (storageProvider instanceof YamlStorageProvider) {
+            ((YamlStorageProvider) storageProvider).saveIgnoredPlayers();
         }
     }
 
     public boolean isIgnoring(UUID player, UUID target) {
+        if (player == null || target == null) return false;
         Set<UUID> ignored = ignoredPlayers.get(player);
         return ignored != null && ignored.contains(target);
     }
@@ -374,24 +412,55 @@ public class XChat extends JavaPlugin {
     }
 
     public void cleanupPlayer(UUID player) {
-        // Clear reply target
         lastMessageTarget.remove(player);
         spyEnabled.remove(player);
         crossServerReplyNames.remove(player);
         if (chatHistoryManager != null) {
             chatHistoryManager.unloadPlayer(player);
         }
-        // NO removemos ignoredPlayers para que persistan en memoria y se guarden en data.yml
+        if (chatListener != null) {
+            chatListener.cleanupPlayer(player);
+        }
+        if (storageProvider != null && !(storageProvider instanceof YamlStorageProvider)) {
+            ignoredPlayers.remove(player);
+        }
     }
 
-    // ─── Cross-Server Player List ────────────────────────────
+    // ─── Cross-Server Player List & Sync ──────────────────────
 
-    /**
-     * Returns the cross-server player cache (name -> timestamp).
-     * Used by tab-completer to show players from other servers.
-     */
     public Map<String, Long> getCrossServerPlayers() {
         return crossServerPlayers;
+    }
+
+    public boolean isCrossServerPlayerOnline(String name) {
+        if (name == null || name.isEmpty()) return false;
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, Long> entry : crossServerPlayers.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(name) && (now - entry.getValue()) <= 90000L) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public String getCrossServerPlayerCanonicalName(String name) {
+        if (name == null || name.isEmpty()) return null;
+        for (String key : crossServerPlayers.keySet()) {
+            if (key.equalsIgnoreCase(name)) {
+                return key;
+            }
+        }
+        return null;
+    }
+
+    public UUID getCrossServerPlayerUUID(String name) {
+        if (name == null || name.isEmpty()) return null;
+        return crossServerPlayerUUIDs.get(name.toLowerCase());
+    }
+
+    public String getCrossServerPlayerName(UUID uuid) {
+        if (uuid == null) return null;
+        return crossServerPlayerNames.get(uuid);
     }
 
     public void setCrossServerReplyName(UUID player, String targetName) {
@@ -406,51 +475,56 @@ public class XChat extends JavaPlugin {
         return crossServerReplyNames.get(player);
     }
 
-    /**
-     * Publishes a player list update (join/leave/request) to other servers.
-     */
     public void publishPlayerUpdate(String name, boolean join) {
+        publishPlayerUpdate(name, null, join);
+    }
+
+    public void publishPlayerUpdate(String name, UUID uuid, boolean join) {
         if (messagingService != null && messagingService.isEnabled()) {
             String action = join ? "add" : "remove";
-            messagingService.publish("playerlist", name, "", getServerName(), action);
+            String uuidStr = uuid != null ? uuid.toString() : "";
+            messagingService.publish("playerlist", name, uuidStr, getServerName(), action);
         }
     }
 
-    /**
-     * Requests other servers to send their player lists.
-     */
+    public void publishSyncState(String action, String payload) {
+        if (messagingService != null && messagingService.isEnabled()) {
+            messagingService.publish("sync", "", "", getServerName(), action + "|" + payload);
+        }
+    }
+
     public void requestCrossServerPlayerList() {
         if (messagingService != null && messagingService.isEnabled()) {
             messagingService.publish("playerlist", "", "", getServerName(), "request");
         }
     }
 
-    /**
-     * Starts a heartbeat that cleans stale player entries and re-publishes local players.
-     */
     private void startPlayerListHeartbeat() {
-        // Cancel previous task if any
         if (playerListHeartbeatTask != null) {
             playerListHeartbeatTask.cancel();
+            playerListHeartbeatTask = null;
         }
-        playerListHeartbeatTask = com.fabian.xchat.utils.SchedulerUtil.runAsyncTimer(this, () -> {
+        playerListHeartbeatTask = SchedulerUtil.runAsyncTimer(this, () -> {
             long now = System.currentTimeMillis();
-            // Remove entries older than 90 seconds (no heartbeat)
-            crossServerPlayers.entrySet().removeIf(entry -> now - entry.getValue() > 90000);
+            crossServerPlayers.entrySet().removeIf(entry -> {
+                if (now - entry.getValue() > 90000L) {
+                    UUID removedUuid = crossServerPlayerUUIDs.remove(entry.getKey().toLowerCase());
+                    if (removedUuid != null) {
+                        crossServerPlayerNames.remove(removedUuid);
+                    }
+                    return true;
+                }
+                return false;
+            });
 
-            // Re-publish local players as heartbeat
             for (Player p : Bukkit.getOnlinePlayers()) {
-                publishPlayerUpdate(p.getName(), true);
+                publishPlayerUpdate(p.getName(), p.getUniqueId(), true);
             }
-        }, 6000L, 6000L); // Every 5 minutes
+        }, 6000L, 6000L);
     }
 
     // ─── Cross-Server Storage Init ───────────────────────────
 
-    /**
-     * Checks if MySQL connection settings are still at their default values.
-     * Default: host=localhost, port=3306, database=xchat, username=root, password=""
-     */
     private boolean isMySQLDefault() {
         String host = getConfig().getString("cross-server.mysql.host", "localhost");
         int port = getConfig().getInt("cross-server.mysql.port", 3306);
@@ -464,10 +538,6 @@ public class XChat extends JavaPlugin {
                 && (pass == null || pass.isEmpty());
     }
 
-    /**
-     * Checks if Redis connection settings are still at their default values.
-     * Default: host=localhost, port=6379, password="", database=0
-     */
     private boolean isRedisDefault() {
         String host = getConfig().getString("cross-server.redis.host", "localhost");
         int port = getConfig().getInt("cross-server.redis.port", 6379);
@@ -483,7 +553,6 @@ public class XChat extends JavaPlugin {
         String storageType = getConfig().getString("cross-server.storage", "yaml");
         String serverName = getConfig().getString("cross-server.server-name", "server1");
 
-        // ── MySQL (persistent storage, used for 'mysql' and 'both') ──
         if ("mysql".equalsIgnoreCase(storageType) || "both".equalsIgnoreCase(storageType)) {
             if (isMySQLDefault()) {
                 logWarning("Cross-server storage is set to '" + storageType + "' but MySQL connection settings are still at default values (localhost/root/empty password). Falling back to YAML. Please configure your MySQL settings in config.yml.");
@@ -497,11 +566,10 @@ public class XChat extends JavaPlugin {
 
                 mysqlStorage = new MySQLStorageProvider(this, host, port, db, user, pass);
                 mysqlStorage.init();
-                DebugLogger.debug("Init", "MySQL storage initialized");
+                debugLogger.debug("Init", "MySQL storage initialized");
             }
         }
 
-        // ── Redis (storage and/or pub/sub messaging) ──
         if ("redis".equalsIgnoreCase(storageType) || "both".equalsIgnoreCase(storageType)) {
             if (isRedisDefault()) {
                 logWarning("Cross-server storage is set to '" + storageType + "' but Redis connection settings are still at default values (localhost/empty password). Falling back to YAML. Please configure your Redis settings in config.yml.");
@@ -514,59 +582,52 @@ public class XChat extends JavaPlugin {
 
                 redisStorage = new RedisStorageProvider(this, host, port, pass, db);
                 redisStorage.init();
-                DebugLogger.debug("Init", "Redis storage initialized");
+                debugLogger.debug("Init", "Redis storage initialized");
             }
         }
 
-        // ── Determine primary storage provider ──
         if ("mysql".equalsIgnoreCase(storageType)) {
             storageProvider = mysqlStorage;
-            DebugLogger.debug("Init", "Storage provider: MySQL");
+            debugLogger.debug("Init", "Storage provider: MySQL");
         } else if ("redis".equalsIgnoreCase(storageType)) {
             storageProvider = redisStorage;
-            DebugLogger.debug("Init", "Storage provider: Redis");
+            debugLogger.debug("Init", "Storage provider: Redis");
         } else if ("both".equalsIgnoreCase(storageType)) {
-            // MySQL for persistent storage, Redis only for pub/sub
             storageProvider = mysqlStorage;
-            DebugLogger.debug("Init", "Storage provider: MySQL (Redis for messaging)");
+            debugLogger.debug("Init", "Storage provider: MySQL (Redis for messaging)");
         } else {
-            // yaml (default)
-            storageProvider = new YamlStorageProvider(this);
-            storageProvider.init();
-            if (storageProvider instanceof YamlStorageProvider) {
-                ((YamlStorageProvider) storageProvider).loadIgnoredPlayersInto(ignoredPlayers);
-            }
-            DebugLogger.debug("Init", "Storage provider: YAML (default)");
+            YamlStorageProvider yaml = new YamlStorageProvider(this);
+            yaml.init();
+            yaml.loadIgnoredPlayersInto(ignoredPlayers);
+            storageProvider = yaml;
+            debugLogger.debug("Init", "Storage provider: YAML (default)");
         }
 
-        // ── Cross-server messaging (Redis pub/sub) ──
         if (redisStorage != null && getConfig().getBoolean("cross-server.messaging.enabled", true)) {
             messagingService = new RedisMessagingService(this, redisStorage, serverName);
             messagingService.init();
 
-            // Register handler for incoming cross-server messages
             messagingService.onMessage((channel, senderName, senderUUID, originServer, message) -> {
                 handleIncomingCrossServerMessage(channel, senderName, senderUUID, originServer, message);
             });
 
-            DebugLogger.debug("Init", "Messaging service: Redis pub/sub (server=" + serverName + ")");
+            debugLogger.debug("Init", "Messaging service: Redis pub/sub (server=" + serverName + ")");
         } else {
-            DebugLogger.debug("Init", "Messaging service: disabled (local-only)");
+            debugLogger.debug("Init", "Messaging service: disabled (local-only)");
         }
     }
 
-    /**
-     * Reinitializes cross-server storage and messaging (for /xchat reload).
-     */
     public void reinitCrossServer() {
-        DebugLogger.debug("Init", "Reinitializing cross-server storage and messaging...");
+        debugLogger.debug("Init", "Reinitializing cross-server storage and messaging...");
 
-        // Shutdown existing messaging
+        if (playerListHeartbeatTask != null) {
+            playerListHeartbeatTask.cancel();
+            playerListHeartbeatTask = null;
+        }
         if (messagingService != null) {
             messagingService.shutdown();
             messagingService = null;
         }
-        // Shutdown existing storage
         if (storageProvider != null) {
             storageProvider.shutdown();
             storageProvider = null;
@@ -580,23 +641,61 @@ public class XChat extends JavaPlugin {
             redisStorage = null;
         }
 
-        // Reinitialize
         initCrossServerStorage();
 
-        // Restart player list
         crossServerPlayers.clear();
+        crossServerPlayerUUIDs.clear();
+        crossServerPlayerNames.clear();
         if (messagingService != null && messagingService.isEnabled()) {
             startPlayerListHeartbeat();
             requestCrossServerPlayerList();
         }
 
-        // Re-init ColorUtils
-        com.fabian.xchat.utils.ColorUtils.init(getConfig());
+        // Reload online players' ignore/spy caches if switched to DB storage
+        if (storageProvider != null && !(storageProvider instanceof YamlStorageProvider)) {
+            for (Player online : Bukkit.getOnlinePlayers()) {
+                UUID uuid = online.getUniqueId();
+                SchedulerUtil.runAsync(this, () -> {
+                    boolean spy = storageProvider.isSpyEnabled(uuid);
+                    Set<UUID> ignored = storageProvider.getIgnoredPlayers(uuid);
+                    SchedulerUtil.runTask(this, () -> {
+                        if (online.isOnline()) {
+                            setSpy(uuid, spy);
+                            loadPlayerIgnoreCache(uuid, ignored);
+                        }
+                    });
+                });
+            }
+        }
 
-        DebugLogger.debug("Init", "Cross-server reinitialized");
+        ColorUtils.init(getConfig());
+        debugLogger.debug("Init", "Cross-server reinitialized");
+    }
+
+    private LanguageManager createLanguageManager() {
+        String lang = getConfig().getString("settings.language", "en");
+        String prefix = getConfig().getString("settings.prefix", "");
+        return XAPI.createLanguageManager(this, lang, prefix, true, "es", "en", "pt", "ja", "ru", "custom");
+    }
+
+    public void reloadLanguageManager() {
+        if (this.languageManager == null) {
+            this.languageManager = createLanguageManager();
+        } else {
+            String lang = getConfig().getString("settings.language", "en");
+            String prefix = getConfig().getString("settings.prefix", "");
+            this.languageManager.reload(lang, prefix);
+        }
     }
 
     // ─── Getters ─────────────────────────────────────────────
+
+    public DebugLogger.Context getDebugLogger() {
+        if (debugLogger == null) {
+            debugLogger = XAPI.createDebugLogger(this, "X-Chat");
+        }
+        return debugLogger;
+    }
 
     public LanguageManager getLanguageManager() {
         return languageManager;
@@ -614,17 +713,10 @@ public class XChat extends JavaPlugin {
         return broadcastManager;
     }
 
-    public com.fabian.xchat.utils.UpdateChecker getUpdateChecker() {
+    public UpdateChecker getUpdateChecker() {
         return updateChecker;
     }
 
-    /**
-     * Message resolver for the unified UpdateChecker: pulls the localized
-     * message from the LanguageManager, resolves the %prefix% token, and
-     * converts MiniMessage to legacy §-codes (the canonical checker sends
-     * plain legacy strings). Returns null for missing keys so the canonical
-     * English fallback kicks in.
-     */
     private String resolveUpdateMessage(String key) {
         LanguageManager lang = getLanguageManager();
         if (lang == null) return null;
@@ -634,11 +726,7 @@ public class XChat extends JavaPlugin {
         if (prefix != null) {
             raw = raw.replace("%prefix%", prefix);
         }
-        return ColorUtils.translateColors(raw);
-    }
-
-    public DataManager getDataManager() {
-        return dataManager;
+        return raw;
     }
 
     public StorageProvider getStorageProvider() {
@@ -651,14 +739,9 @@ public class XChat extends JavaPlugin {
 
     // ─── Cross-Server Message Handler ────────────────────────
 
-    /**
-     * Handles incoming cross-server messages from Redis pub/sub.
-     * Called on the main server thread via the timer in RedisMessagingService.
-     */
     private void handleIncomingCrossServerMessage(String channel, String senderName, String senderUUID, String originServer, String message) {
-        DebugLogger.debug("CrossServer", "Received [" + channel + "] from " + originServer + ": " + senderName + " -> " + message.substring(0, Math.min(message.length(), 80)));
+        debugLogger.debug("CrossServer", "Received [" + channel + "] from " + originServer + ": " + senderName + " -> " + message.substring(0, Math.min(message.length(), 80)));
 
-        // Server prefix configuration
         boolean showPrefix = getConfig().getBoolean("cross-server.server-prefix.enabled", true);
         String serverPrefixFormat = getConfig().getString("cross-server.server-prefix.format", "&8[&e{server}&8] ");
         String serverPrefix = showPrefix ? ChatColor.translateAlternateColorCodes('&',
@@ -666,17 +749,11 @@ public class XChat extends JavaPlugin {
 
         switch (channel) {
             case "chat": {
-                // Cross-server chat message
-                // Payload format (3 lines, newline-delimited):
-                //   Line 1: legacy formatted message (§-coded, Spigot/ultimate fallback)
-                //   Line 2: JSON serialized Component (full hover/click/format) or empty
-                //   Line 3: pre-mention plain text (for cross-server mention sound detection)
                 String[] parts = message.split("\n", 3);
                 String legacyMessage = parts[0];
                 String jsonComponent = (parts.length > 1 && !parts[1].isEmpty()) ? parts[1] : null;
                 String preMentionRaw = (parts.length > 2 && !parts[2].isEmpty()) ? parts[2] : null;
 
-                // Process mentions for local players (sound only) using pre-mention plain text
                 if (preMentionRaw != null && getConfig().getBoolean("chat-settings.mentions.enabled", true)) {
                     processCrossServerMentions(preMentionRaw);
                 }
@@ -684,103 +761,83 @@ public class XChat extends JavaPlugin {
                 UUID senderUuid = null;
                 try { senderUuid = UUID.fromString(senderUUID); } catch (IllegalArgumentException ignored) {}
 
-                // Try JSON deserialization first (preserves ALL Component data)
                 boolean displayed = false;
                 if (jsonComponent != null && ColorUtils.isPaperAdventureAvailable()) {
                     try {
-                        DebugLogger.debug("CrossServer", "JSON component length: " + jsonComponent.length());
                         Component comp = GsonComponentSerializer.gson().deserialize(jsonComponent);
-                        // Use legacySection because serverPrefix uses § codes (from ChatColor.translateAlternateColorCodes)
                         Component prefixComp = LegacyComponentSerializer.legacySection().deserialize(serverPrefix);
                         Component finalComp = Component.text().append(prefixComp).append(comp).build();
 
                         for (Player p : Bukkit.getOnlinePlayers()) {
                             if (senderUuid != null && isIgnoring(p.getUniqueId(), senderUuid)) continue;
-                            if (storageProvider != null && !(storageProvider instanceof YamlStorageProvider) && senderUuid != null) {
-                                try { if (storageProvider.isIgnoring(p.getUniqueId(), senderUuid)) continue; } catch (Exception ignored) {}
-                            }
                             p.sendMessage(finalComp);
                         }
                         displayed = true;
-                        DebugLogger.debug("CrossServer", "Displayed chat from " + originServer + " via JSON Component");
                     } catch (Throwable t) {
                         logWarning("[X-Chat] Failed to deserialize cross-server JSON component, falling back to legacy. Error: " + t.getMessage());
-                        DebugLogger.debug("CrossServer", "JSON deserialize failed", t);
-                        DebugLogger.debug("CrossServer", "JSON payload (first 300 chars): " + (jsonComponent.length() > 300 ? jsonComponent.substring(0, 300) + "..." : jsonComponent));
+                        debugLogger.debug("CrossServer", "JSON deserialize failed", t);
                     }
                 }
 
-                // Fallback: legacy message (Spigot or JSON parse failed)
                 if (!displayed) {
                     String displayMessage = legacyMessage;
-                    // For Spigot, re-process auto-links on pre-mention raw text for basic formatting
                     if (preMentionRaw != null && !ColorUtils.isPaperAdventureAvailable()) {
                         String processedRaw = reprocessCrossServerLinks(preMentionRaw);
                         if (!processedRaw.equals(preMentionRaw)) {
                             String simpleFormat = "<gray>" + senderName + " <dark_gray>» " + processedRaw;
                             displayMessage = ColorUtils.toLegacyString(
-                                    net.kyori.adventure.text.minimessage.MiniMessage.miniMessage().deserialize(simpleFormat));
+                                    MiniMessage.miniMessage().deserialize(simpleFormat));
                         }
                     }
 
                     String finalDisplay = serverPrefix + displayMessage;
                     for (Player p : Bukkit.getOnlinePlayers()) {
                         if (senderUuid != null && isIgnoring(p.getUniqueId(), senderUuid)) continue;
-                        if (storageProvider != null && !(storageProvider instanceof YamlStorageProvider) && senderUuid != null) {
-                            try { if (storageProvider.isIgnoring(p.getUniqueId(), senderUuid)) continue; } catch (Exception ignored) {}
-                        }
                         p.sendMessage(finalDisplay);
                     }
-                    Bukkit.getConsoleSender().sendMessage(finalDisplay);
+                    Bukkit.getConsoleSender().sendMessage(ChatColor.stripColor(finalDisplay));
 
-                    // Save to chat history for cross-server messages
                     if (chatHistoryManager != null && senderUuid != null) {
-                        chatHistoryManager.addMessage(senderUuid, finalDisplay);
+                        chatHistoryManager.addMessage(senderUuid, ChatColor.stripColor(finalDisplay));
                     }
                 } else {
-                    // Console: use legacy fallback when JSON display succeeded
-                    Bukkit.getConsoleSender().sendMessage(serverPrefix + legacyMessage);
-                    // Save to chat history
+                    String consoleLine = serverPrefix + legacyMessage;
+                    Bukkit.getConsoleSender().sendMessage(ChatColor.stripColor(consoleLine));
                     if (chatHistoryManager != null && senderUuid != null) {
-                        chatHistoryManager.addMessage(senderUuid, serverPrefix + legacyMessage);
+                        chatHistoryManager.addMessage(senderUuid, ChatColor.stripColor(consoleLine));
                     }
                 }
 
-                // Save to chat log DB if available
                 if (storageProvider != null && senderUuid != null) {
-                    storageProvider.saveChatLog(senderUuid, senderName, originServer, legacyMessage);
+                    final UUID logUuid = senderUuid;
+                    SchedulerUtil.runAsync(this, () ->
+                            storageProvider.saveChatLog(logUuid, senderName, originServer, legacyMessage));
                 }
                 break;
             }
             case "pm": {
-                // Cross-server PM: message format = targetName|senderName|messageContent
                 String[] pmParts = message.split("\\|", 3);
                 if (pmParts.length == 3) {
                     String targetName = pmParts[0];
                     String pmSenderName = pmParts[1];
                     String pmContent = pmParts[2];
 
-                    // If the target player is on THIS server, deliver the message
                     Player target = Bukkit.getPlayer(targetName);
                     if (target != null && target.isOnline()) {
-                        // Check if target is ignoring the sender (cross-server)
                         UUID senderUuid = null;
                         try { senderUuid = UUID.fromString(senderUUID); } catch (IllegalArgumentException ignored) {}
 
-                        if (senderUuid != null) {
-                            if (isIgnoring(target.getUniqueId(), senderUuid)) return;
-                            if (storageProvider != null && !(storageProvider instanceof YamlStorageProvider)) {
-                                try {
-                                    if (storageProvider.isIgnoring(target.getUniqueId(), senderUuid)) return;
-                                } catch (Exception ignored) {}
-                            }
+                        if (senderUuid != null && isIgnoring(target.getUniqueId(), senderUuid)) {
+                            return;
                         }
+
+                        // Strip any potentially dangerous interactive MiniMessage tags in PM body
+                        String safeContent = DANGEROUS_PM_TAG_PATTERN.matcher(pmContent).replaceAll("");
 
                         String receiverMsg = getLanguageManager().getMessage("msg-format-receiver")
                                 .replace("%sender%", pmSenderName)
-                                .replace("%message%", pmContent);
+                                .replace("%message%", safeContent);
 
-                        // Apply interactive name for cross-server sender (hover with server info + click to reply)
                         if (getConfig().getBoolean("chat-settings.interactive-name.enabled")) {
                             List<String> hoverLines = getConfig().getStringList("chat-settings.interactive-name.hover-text");
                             String clickValue = getConfig().getString("chat-settings.interactive-name.click-value", "/msg %player_name% ");
@@ -793,7 +850,6 @@ public class XChat extends JavaPlugin {
                                 if (hoverBuilder.length() > 0) hoverBuilder.append("<newline>");
                                 hoverBuilder.append(resolved);
                             }
-                            // Append cross-server origin info
                             hoverBuilder.append("<newline><gray>Server: <white>").append(originServer).append("</white>");
                             String hoverText = hoverBuilder.toString();
                             String resolvedClickValue = clickValue.replace("%player_name%", pmSenderName);
@@ -803,16 +859,17 @@ public class XChat extends JavaPlugin {
 
                         ColorUtils.sendComponent(target, ColorUtils.format(target, receiverMsg));
 
-                        // Set reply target for the RECEIVER so /r works cross-server
                         setCrossServerReplyName(target.getUniqueId(), pmSenderName);
-                        getLastMessageTargetMap().remove(target.getUniqueId());
+                        if (senderUuid != null) {
+                            setLastMessageTarget(target.getUniqueId(), senderUuid);
+                        } else {
+                            getLastMessageTargetMap().remove(target.getUniqueId());
+                        }
 
-                        // Send to local spies on this server only
-                        // (sender's server already published spy to Redis for all other servers)
                         String spyMsg = getLanguageManager().getMessage("social-spy-format")
                                 .replace("%sender%", pmSenderName)
-                                .replace("%target%", targetName)
-                                .replace("%message%", pmContent);
+                                .replace("%target%", target.getName())
+                                .replace("%message%", MiniMessage.miniMessage().escapeTags(safeContent));
                         String spyLegacy = ColorUtils.toLegacyString(ColorUtils.format(null, spyMsg));
                         for (Player p : Bukkit.getOnlinePlayers()) {
                             if (p.hasPermission("xchat.command.spy") && isSpyEnabled(p.getUniqueId())
@@ -825,113 +882,193 @@ public class XChat extends JavaPlugin {
                 break;
             }
             case "spy": {
-                // Cross-server social spy message — send to all local spies
-                // No server prefix for spy messages (they already include sender/target info)
-                String spyMsg = ChatColor.translateAlternateColorCodes('&', message);
+                // Already §-formatted by origin server
                 for (Player p : Bukkit.getOnlinePlayers()) {
                     if (p.hasPermission("xchat.command.spy") && isSpyEnabled(p.getUniqueId())) {
-                        p.sendMessage(spyMsg);
+                        p.sendMessage(message);
                     }
                 }
                 break;
             }
             case "broadcast": {
-                // Cross-server broadcast — message may contain multiple lines
-                // First line may be "0" or "1" flag for show-server-prefix (from auto-announcements)
-                String[] bLines = message.split("\n");
-                boolean usePrefix = true;
-                int startIdx = 0;
-                if (bLines.length > 0 && (bLines[0].equals("0") || bLines[0].equals("1"))) {
-                    usePrefix = bLines[0].equals("1");
-                    startIdx = 1;
-                }
-                String bcPrefix = usePrefix ? serverPrefix : "";
-                for (int i = startIdx; i < bLines.length; i++) {
-                    String line = bLines[i];
-                    if (line.isEmpty()) continue;
-                    String bcMsg = ChatColor.translateAlternateColorCodes('&', bcPrefix + line);
-                    for (Player p : Bukkit.getOnlinePlayers()) {
-                        p.sendMessage(bcMsg);
-                    }
-                    Bukkit.getConsoleSender().sendMessage(bcMsg);
-                }
+                handleIncomingBroadcast(message, serverPrefix);
                 break;
             }
-            case "join": {
-                // Cross-server join message — no server prefix (the message itself is self-explanatory)
-                if (!getConfig().getBoolean("cross-server.join-quit.enabled", true)) break;
-                String joinMsg = ChatColor.translateAlternateColorCodes('&', message);
-                for (Player p : Bukkit.getOnlinePlayers()) {
-                    p.sendMessage(joinMsg);
-                }
-                Bukkit.getConsoleSender().sendMessage(joinMsg);
-                break;
-            }
+            case "join":
             case "quit": {
-                // Cross-server quit message — no server prefix
                 if (!getConfig().getBoolean("cross-server.join-quit.enabled", true)) break;
-                String quitMsg = ChatColor.translateAlternateColorCodes('&', message);
-                for (Player p : Bukkit.getOnlinePlayers()) {
-                    p.sendMessage(quitMsg);
-                }
-                Bukkit.getConsoleSender().sendMessage(quitMsg);
+                dispatchCrossServerFormattedLine(message);
                 break;
             }
             case "playerlist": {
-                // Cross-server player list sync
-                handlePlayerListMessage(senderName, message, originServer);
+                handlePlayerListMessage(senderName, senderUUID, message, originServer);
+                break;
+            }
+            case "sync": {
+                handleSyncMessage(message);
                 break;
             }
             default:
-                DebugLogger.debug("CrossServer", "Unknown channel: " + channel);
+                debugLogger.debug("CrossServer", "Unknown channel: " + channel);
                 break;
         }
     }
 
-    /**
-     * Handles cross-server player list messages.
-     * Actions: "add", "remove", "request", "response"
-     */
-    private void handlePlayerListMessage(String playerName, String action, String originServer) {
+    private void handleIncomingBroadcast(String message, String serverPrefix) {
+        String[] lines = message.split("\n", -1);
+        if (lines.length >= 4 && "J".equals(lines[0])) {
+            boolean usePrefix = "1".equals(lines[1]);
+            int count = 0;
+            try { count = Integer.parseInt(lines[2]); } catch (NumberFormatException ignored) {}
+            if (count > 0 && lines.length >= 3 + count) {
+                String bcPrefix = usePrefix ? serverPrefix : "";
+                Component prefixComp = bcPrefix.isEmpty()
+                        ? Component.empty()
+                        : LegacyComponentSerializer.legacySection().deserialize(bcPrefix);
+
+                for (int i = 0; i < count; i++) {
+                    String legacyLine = lines[3 + i];
+                    String jsonLine = (3 + count + i < lines.length) ? lines[3 + count + i] : "";
+                    if (legacyLine.isEmpty() && jsonLine.isEmpty()) continue;
+
+                    boolean sentJson = false;
+                    if (!jsonLine.isEmpty() && ColorUtils.isPaperAdventureAvailable()) {
+                        try {
+                            Component comp = GsonComponentSerializer.gson().deserialize(jsonLine);
+                            Component full = prefixComp.append(comp);
+                            for (Player p : Bukkit.getOnlinePlayers()) {
+                                p.sendMessage(full);
+                            }
+                            Bukkit.getConsoleSender().sendMessage(ChatColor.stripColor(bcPrefix + legacyLine));
+                            sentJson = true;
+                        } catch (Throwable ignored) {}
+                    }
+                    if (!sentJson) {
+                        String bcMsg = bcPrefix + legacyLine;
+                        for (Player p : Bukkit.getOnlinePlayers()) {
+                            p.sendMessage(bcMsg);
+                        }
+                        Bukkit.getConsoleSender().sendMessage(ChatColor.stripColor(bcMsg));
+                    }
+                }
+                return;
+            }
+        }
+
+        // Legacy fallback format
+        boolean usePrefix = true;
+        int startIdx = 0;
+        if (lines.length > 0 && (lines[0].equals("0") || lines[0].equals("1"))) {
+            usePrefix = lines[0].equals("1");
+            startIdx = 1;
+        }
+        String bcPrefix = usePrefix ? serverPrefix : "";
+        for (int i = startIdx; i < lines.length; i++) {
+            String line = lines[i];
+            if (line.isEmpty()) continue;
+            String bcMsg = bcPrefix + line;
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                p.sendMessage(bcMsg);
+            }
+            Bukkit.getConsoleSender().sendMessage(ChatColor.stripColor(bcMsg));
+        }
+    }
+
+    private void dispatchCrossServerFormattedLine(String payload) {
+        String[] parts = payload.split("\n", 2);
+        String legacy = parts[0];
+        String json = (parts.length > 1 && !parts[1].isEmpty()) ? parts[1] : null;
+
+        if (json != null && ColorUtils.isPaperAdventureAvailable()) {
+            try {
+                Component comp = GsonComponentSerializer.gson().deserialize(json);
+                for (Player p : Bukkit.getOnlinePlayers()) {
+                    p.sendMessage(comp);
+                }
+                Bukkit.getConsoleSender().sendMessage(ChatColor.stripColor(legacy));
+                return;
+            } catch (Throwable ignored) {}
+        }
+
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            p.sendMessage(legacy);
+        }
+        Bukkit.getConsoleSender().sendMessage(ChatColor.stripColor(legacy));
+    }
+
+    private void handleSyncMessage(String message) {
+        String[] parts = message.split("\\|");
+        if (parts.length < 3) return;
+        String action = parts[0];
+        try {
+            switch (action) {
+                case "ignore": {
+                    if (parts.length < 4) return;
+                    UUID player = UUID.fromString(parts[1]);
+                    UUID target = UUID.fromString(parts[2]);
+                    boolean ignoring = "1".equals(parts[3]);
+                    Set<UUID> set = ignoredPlayers.computeIfAbsent(player, k -> ConcurrentHashMap.newKeySet());
+                    if (ignoring) set.add(target);
+                    else set.remove(target);
+                    break;
+                }
+                case "spy": {
+                    UUID player = UUID.fromString(parts[1]);
+                    boolean enabled = "1".equals(parts[2]);
+                    setSpy(player, enabled);
+                    break;
+                }
+                case "reply": {
+                    UUID player = UUID.fromString(parts[1]);
+                    UUID target = UUID.fromString(parts[2]);
+                    setLastMessageTarget(player, target);
+                    break;
+                }
+                default:
+                    break;
+            }
+        } catch (IllegalArgumentException ignored) {}
+    }
+
+    private void handlePlayerListMessage(String playerName, String playerUuidStr, String action, String originServer) {
+        UUID uuid = null;
+        if (playerUuidStr != null && !playerUuidStr.isEmpty()) {
+            try { uuid = UUID.fromString(playerUuidStr); } catch (IllegalArgumentException ignored) {}
+        }
         switch (action) {
             case "add":
+            case "response":
                 if (!playerName.isEmpty()) {
                     crossServerPlayers.put(playerName, System.currentTimeMillis());
-                    DebugLogger.debug("CrossServer", "Player list: added " + playerName + " from " + originServer);
+                    if (uuid != null) {
+                        crossServerPlayerUUIDs.put(playerName.toLowerCase(), uuid);
+                        crossServerPlayerNames.put(uuid, playerName);
+                    }
+                    debugLogger.debug("CrossServer", "Player list: added " + playerName + " from " + originServer);
                 }
                 break;
             case "remove":
                 if (!playerName.isEmpty()) {
                     crossServerPlayers.remove(playerName);
-                    DebugLogger.debug("CrossServer", "Player list: removed " + playerName);
+                    UUID removed = crossServerPlayerUUIDs.remove(playerName.toLowerCase());
+                    if (removed != null) {
+                        crossServerPlayerNames.remove(removed);
+                    }
+                    debugLogger.debug("CrossServer", "Player list: removed " + playerName);
                 }
                 break;
             case "request":
-                // Another server is requesting our player list — send all online players
                 for (Player p : Bukkit.getOnlinePlayers()) {
-                    publishPlayerUpdate(p.getName(), true);
+                    publishPlayerUpdate(p.getName(), p.getUniqueId(), true);
                 }
-                DebugLogger.debug("CrossServer", "Player list: responded to request from " + originServer);
-                break;
-            case "response":
-                // A server sent us a player name as a response
-                if (!playerName.isEmpty()) {
-                    crossServerPlayers.put(playerName, System.currentTimeMillis());
-                }
+                debugLogger.debug("CrossServer", "Player list: responded to request from " + originServer);
                 break;
             default:
-                DebugLogger.debug("CrossServer", "Unknown playerlist action: " + action);
+                debugLogger.debug("CrossServer", "Unknown playerlist action: " + action);
                 break;
         }
     }
 
-    /**
-     * Processes mentions in a raw cross-server message for local players.
-     * Plays sound and returns true if any mentions were found.
-     * Does NOT modify the message — on Paper, the JSON component preserves formatting;
-     * on Spigot, mention highlighting in the message body is not supported cross-server
-     * (would require rebuilding the entire formatted message which loses hover/click/links).
-     */
     private boolean processCrossServerMentions(String rawMessage) {
         boolean requireSymbol = getConfig().getBoolean("chat-settings.mentions.require-symbol", false);
         String symbol = getConfig().getString("chat-settings.mentions.symbol", "@");
@@ -944,34 +1081,29 @@ public class XChat extends JavaPlugin {
             String name = target.getName();
             String trigger = requireSymbol ? Pattern.quote(symbol + name) : "\\b" + Pattern.quote(name) + "\\b";
             Pattern pattern = Pattern.compile(trigger, Pattern.CASE_INSENSITIVE);
-            java.util.regex.Matcher matcher = pattern.matcher(rawMessage);
+            Matcher matcher = pattern.matcher(rawMessage);
             if (matcher.find()) {
                 found = true;
-                try {
-                    org.bukkit.Sound sound = org.bukkit.Sound.valueOf(
-                            getConfig().getString("chat-settings.mentions.sound", "ENTITY_EXPERIENCE_ORB_PICKUP"));
+                SchedulerUtil.runForPlayer(this, target, () -> {
+                    if (!target.isOnline()) return;
+                    String soundName = getConfig().getString("chat-settings.mentions.sound", "ENTITY_EXPERIENCE_ORB_PICKUP");
                     float vol = (float) getConfig().getDouble("chat-settings.mentions.volume", 1.0);
                     float pitch = (float) getConfig().getDouble("chat-settings.mentions.pitch", 1.5);
-                    target.playSound(target.getLocation(), sound, vol, pitch);
-                } catch (Exception ignored) {}
+                    SoundUtil.play(target, soundName, vol, pitch);
+                });
             }
         }
         return found;
     }
 
-    /**
-     * Re-processes auto-links in a raw cross-server message for Spigot servers.
-     * On Spigot, the JSON component is not available, so we re-apply link formatting
-     * to the raw message text (underlined + blue, since hover/click require Paper).
-     */
     private String reprocessCrossServerLinks(String rawMessage) {
-        java.util.regex.Pattern URL_PATTERN = java.util.regex.Pattern.compile("(?i)\\b(https?://|www\\.)\\S+\\b");
-        java.util.regex.Matcher urlMatcher = URL_PATTERN.matcher(rawMessage);
+        Pattern urlPattern = Pattern.compile("(?i)\\b(https?://|www\\.)\\S+\\b");
+        Matcher urlMatcher = urlPattern.matcher(rawMessage);
         StringBuffer sb = new StringBuffer();
         while (urlMatcher.find()) {
             String url = urlMatcher.group();
             String replacement = "<underlined><blue>" + url + "</blue></underlined>";
-            urlMatcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(replacement));
+            urlMatcher.appendReplacement(sb, Matcher.quoteReplacement(replacement));
         }
         urlMatcher.appendTail(sb);
         return sb.toString();
@@ -991,32 +1123,29 @@ public class XChat extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        DebugLogger.debug("Init", "Plugin disabling...");
+        if (debugLogger != null) {
+            debugLogger.debug("Init", "Plugin disabling...");
+        }
 
-        // Shut down bStats (cancels its metrics timer).
-        // Note: bstats-bukkit 3.0.2 exposes shutdown(); close()/AutoCloseable
-        // only arrived in later 3.x releases.
         if (metrics != null) {
             try {
                 metrics.shutdown();
-            } catch (Exception ignored) {
-            }
+            } catch (Exception ignored) {}
             metrics = null;
         }
 
-        // Publish quit for all online players to clear cross-server player list
-        // Use publishSync to avoid IllegalPluginAccessException (scheduler is shutting down)
         if (messagingService != null && messagingService.isEnabled()) {
             for (Player p : Bukkit.getOnlinePlayers()) {
                 if (messagingService instanceof RedisMessagingService) {
-                    ((RedisMessagingService) messagingService).publishSync("playerlist", p.getName(), "", getServerName(), "remove");
+                    ((RedisMessagingService) messagingService).publishSync(
+                            "playerlist", p.getName(), p.getUniqueId().toString(), getServerName(), "remove");
                 }
             }
         }
 
-        // Cancel player list heartbeat
         if (playerListHeartbeatTask != null) {
             playerListHeartbeatTask.cancel();
+            playerListHeartbeatTask = null;
         }
 
         if (messagingService != null) {
@@ -1025,7 +1154,6 @@ public class XChat extends JavaPlugin {
         if (storageProvider != null) {
             storageProvider.shutdown();
         }
-        // Close mysqlStorage if 'both' mode (storageProvider is MySQL, but redisStorage also open)
         if (mysqlStorage != null && storageProvider != mysqlStorage) {
             mysqlStorage.shutdown();
         }
@@ -1033,15 +1161,13 @@ public class XChat extends JavaPlugin {
             redisStorage.shutdown();
         }
         if (chatHistoryManager != null) {
-            chatHistoryManager.saveAllToDisk();
+            chatHistoryManager.shutdown();
         }
         if (broadcastManager != null) {
             broadcastManager.stop();
         }
-        if (dataManager != null) {
-            dataManager.saveIgnoredPlayers(ignoredPlayers);
-        }
         unregisterDynamicCommands();
+        DebugLogger.unregister(this);
 
         Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
                 "&8[&bX-Chat&8] &7----------------------------------------------"));
@@ -1054,10 +1180,7 @@ public class XChat extends JavaPlugin {
     private void setupMetrics() {
         if (getConfig().getBoolean("settings.metrics", true)) {
             try {
-                // X-Chat keeps the external shaded bstats-bukkit library (3.x) as its
-                // bStats implementation — functionally equivalent to the embedded
-                // canonical Metrics.java used by the other X-Proyects plugins.
-                metrics = new org.bstats.bukkit.Metrics(this, 31664);
+                metrics = XAPI.createMetrics(this, 31664);
             } catch (Exception e) {
                 logWarning("Could not start bStats Metrics: " + e.getMessage());
             }

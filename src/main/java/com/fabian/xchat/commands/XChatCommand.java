@@ -2,7 +2,6 @@ package com.fabian.xchat.commands;
 
 import com.fabian.xchat.XChat;
 import com.fabian.xchat.utils.ColorUtils;
-import com.fabian.xchat.utils.DebugLogger;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -22,9 +21,9 @@ public class XChatCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        DebugLogger.debug("XChatCommand", "Command executed by " + sender.getName() + ": /xchat " + (args.length > 0 ? args[0] : "(help)"));
+        plugin.getDebugLogger().debug("XChatCommand", "Command executed by " + sender.getName() + ": /xchat " + (args.length > 0 ? args[0] : "(help)"));
         if (!sender.hasPermission("xchat.admin")) {
-            com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, plugin.getLanguageManager().getMessage("no-permission")));
+            ColorUtils.sendComponent(sender, ColorUtils.format(null, plugin.getLanguageManager().getMessage("no-permission")));
             return true;
         }
 
@@ -35,29 +34,30 @@ public class XChatCommand implements CommandExecutor, TabCompleter {
 
         switch (args[0].toLowerCase()) {
             case "reload":
-                DebugLogger.debug("XChatCommand", "Reload initiated by " + sender.getName());
+                plugin.getDebugLogger().debug("XChatCommand", "Reload initiated by " + sender.getName());
                 plugin.saveIgnoredPlayers();
-                plugin.getConfigManager().reloadConfiguration();
+                plugin.getConfigManager().reload();
+                ColorUtils.reload(plugin.getConfig());
                 plugin.reloadDeathsConfig();
                 plugin.reloadFormatsConfig();
                 plugin.getBroadcastManager().reload();
-                plugin.getLanguageManager().reload();
+                plugin.reloadLanguageManager();
                 plugin.getTagsManager().loadConfigs();
+                plugin.getChatHistoryManager().reload();
                 plugin.registerDynamicCommands();
-                // Reinitialize cross-server storage and messaging (picks up config changes)
                 plugin.reinitCrossServer();
-                com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, plugin.getLanguageManager().getMessage("reloaded")));
+                ColorUtils.sendComponent(sender, ColorUtils.format(null, plugin.getLanguageManager().getMessage("reloaded")));
                 break;
 
             case "version":
-                com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, plugin.getLanguageManager().getMessage("plugin-version").replace("%version%", plugin.getDescription().getVersion())));
+                ColorUtils.sendComponent(sender, ColorUtils.format(null, plugin.getLanguageManager().getMessage("plugin-version").replace("%version%", plugin.getDescription().getVersion())));
                 break;
 
             case "update":
                 if (plugin.getUpdateChecker() != null) {
                     plugin.getUpdateChecker().checkForUpdates(sender);
                 } else {
-                    com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, plugin.getLanguageManager().getMessage("update-checker-disabled")));
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null, plugin.getLanguageManager().getMessage("update-checker-disabled")));
                 }
                 break;
 
@@ -65,18 +65,19 @@ public class XChatCommand implements CommandExecutor, TabCompleter {
                 if (args.length < 2) {
                     String current = plugin.getLanguageManager().getCurrentLanguage();
                     List<String> available = plugin.getLanguageManager().getAvailableLanguages();
-                    com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-usage")));
-                    com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-current").replace("%current%", current)));
-                    com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-available").replace("%available%", String.join(", ", available))));
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-usage")));
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-current").replace("%current%", current)));
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-available").replace("%available%", String.join(", ", available))));
                 } else {
                     String newLang = args[1].toLowerCase();
                     boolean success = plugin.getLanguageManager().setLanguage(newLang);
                     if (success) {
-                        com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-success").replace("%lang%", newLang)));
+                        plugin.getConfigManager().setValuePreservingComments("settings.language", newLang);
+                        ColorUtils.sendComponent(sender, ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-success").replace("%lang%", newLang)));
                     } else {
                         List<String> available = plugin.getLanguageManager().getAvailableLanguages();
-                        com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-not-found").replace("%lang%", newLang)));
-                        com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-available").replace("%available%", String.join(", ", available))));
+                        ColorUtils.sendComponent(sender, ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-not-found").replace("%lang%", newLang)));
+                        ColorUtils.sendComponent(sender, ColorUtils.format(null, plugin.getLanguageManager().getMessage("locate-available").replace("%available%", String.join(", ", available))));
                     }
                 }
                 break;
@@ -87,37 +88,30 @@ public class XChatCommand implements CommandExecutor, TabCompleter {
 
             case "forcemessages":
                 if (!sender.hasPermission("xchat.admin.forcemessages")) {
-                    com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, plugin.getLanguageManager().getMessage("no-permission")));
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null, plugin.getLanguageManager().getMessage("no-permission")));
                     break;
                 }
                 handleForceMessages(sender, args);
                 break;
 
             case "debug":
-                // Connected to the unified DebugLogger (X-Proyects canonical):
-                // player toggle -> DebugLogger.setDebugPlayer(uuid),
-                // console toggle -> config debug flag + DebugLogger.setDebug(...)
                 if (sender instanceof Player) {
                     Player player = (Player) sender;
-                    if (DebugLogger.getDebugPlayer() != null && DebugLogger.getDebugPlayer().equals(player.getUniqueId())) {
-                        DebugLogger.setDebugPlayer(null);
-                        com.fabian.xchat.utils.ColorUtils.sendComponent(player,
-                                com.fabian.xchat.utils.ColorUtils.format(player,
-                                plugin.getConfig().getString("prefix", "&8[&bX-Chat&8]&r ") + "&7Debug mode: &cdisabled"));
+                    if (plugin.getDebugLogger().getDebugPlayer() != null && plugin.getDebugLogger().getDebugPlayer().equals(player.getUniqueId())) {
+                        plugin.getDebugLogger().setDebugPlayer(null);
+                        ColorUtils.sendComponent(player,
+                                ColorUtils.format(player, "%prefix% <gray>Debug mode: <red>disabled"));
                     } else {
-                        DebugLogger.setDebugPlayer(player.getUniqueId());
-                        com.fabian.xchat.utils.ColorUtils.sendComponent(player,
-                                com.fabian.xchat.utils.ColorUtils.format(player,
-                                plugin.getConfig().getString("prefix", "&8[&bX-Chat&8]&r ") + "&7Debug mode: &aenabled &7(messages sent to you)"));
+                        plugin.getDebugLogger().setDebugPlayer(player.getUniqueId());
+                        ColorUtils.sendComponent(player,
+                                ColorUtils.format(player, "%prefix% <gray>Debug mode: <green>enabled <gray>(messages sent to you)"));
                     }
                 } else {
                     boolean dbg = plugin.getConfig().getBoolean("debug", false);
-                    plugin.getConfig().set("debug", !dbg);
-                    plugin.saveConfig();
-                    DebugLogger.setDebug(!dbg);
-                    com.fabian.xchat.utils.ColorUtils.sendComponent(sender,
-                            com.fabian.xchat.utils.ColorUtils.format(null,
-                            plugin.getConfig().getString("prefix", "&8[&bX-Chat&8]&r ") + "&7Debug mode: " + (!dbg ? "&aenabled &7(console)" : "&cdisabled")));
+                    plugin.getConfigManager().setValuePreservingComments("debug", !dbg);
+                    plugin.getDebugLogger().setDebug(!dbg);
+                    ColorUtils.sendComponent(sender,
+                            ColorUtils.format(null, "%prefix% <gray>Debug mode: " + (!dbg ? "<green>enabled <gray>(console)" : "<red>disabled")));
                 }
                 break;
 
@@ -130,12 +124,11 @@ public class XChatCommand implements CommandExecutor, TabCompleter {
     }
 
     private void handleForceMessages(CommandSender sender, String[] args) {
-        // args[0] = "forcemessages", real args start at args[1]
         if (args.length < 3) {
             String current = plugin.getLanguageManager().getCurrentLanguage();
-            com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null,
+            ColorUtils.sendComponent(sender, ColorUtils.format(null,
                     plugin.getLanguageManager().getMessage("force-messages-usage")));
-            com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null,
+            ColorUtils.sendComponent(sender, ColorUtils.format(null,
                     plugin.getLanguageManager().getMessage("force-messages-current").replace("%current%", current)));
             return;
         }
@@ -144,7 +137,7 @@ public class XChatCommand implements CommandExecutor, TabCompleter {
         String target = args[2].toLowerCase();
 
         if (!mode.equals("new") && !mode.equals("keep")) {
-            com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null,
+            ColorUtils.sendComponent(sender, ColorUtils.format(null,
                     plugin.getLanguageManager().getMessage("force-messages-invalid-mode")));
             return;
         }
@@ -153,45 +146,57 @@ public class XChatCommand implements CommandExecutor, TabCompleter {
 
         if (mode.equals("keep")) {
             if (target.equals("all")) {
-                int count = plugin.getLanguageManager().forceReloadAllMessages();
-                com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null,
+                plugin.getLanguageManager().forceKeep();
+                int count = plugin.getLanguageManager().getAvailableLanguages().size();
+                ColorUtils.sendComponent(sender, ColorUtils.format(null,
                         plugin.getLanguageManager().getMessage("force-messages-all").replace("%count%", String.valueOf(count))));
             } else {
                 List<String> available = plugin.getLanguageManager().getAvailableLanguages();
-                if (!available.contains(target)) {
-                    com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null,
+                if (!available.contains(target) || !target.matches("[a-z0-9_-]+")) {
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null,
                             plugin.getLanguageManager().getMessage("language-not-found").replace("%available%", String.join(", ", available))));
                     return;
                 }
-                boolean success = plugin.getLanguageManager().forceReloadMessages(target);
-                if (success) {
-                    if (target.equals(currentLang)) {
-                        com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null,
-                                plugin.getLanguageManager().getMessage("force-messages-success").replace("%lang%", target)));
-                    } else {
-                        com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null,
-                                plugin.getLanguageManager().getMessage("force-messages-no-changes").replace("%lang%", target)));
-                    }
+                String resPath = "messages/" + target + ".yml";
+                if (plugin.getResource(resPath) == null) {
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null,
+                            plugin.getLanguageManager().getMessage("force-messages-no-changes").replace("%lang%", target)));
+                    return;
+                }
+                plugin.getLanguageManager().forceKeep(target);
+                if (target.equals(currentLang)) {
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null,
+                            plugin.getLanguageManager().getMessage("force-messages-success").replace("%lang%", target)));
+                } else {
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null,
+                            plugin.getLanguageManager().getMessage("force-messages-no-changes").replace("%lang%", target)));
                 }
             }
-        } else { // mode == "new"
+        } else {
             if (target.equals("all")) {
-                int count = plugin.getLanguageManager().forceResetAllMessages();
-                com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null,
+                plugin.getLanguageManager().forceNew();
+                int count = 0;
+                for (String lang : new String[]{"es", "en", "pt", "ja", "ru", "custom"}) {
+                    if (plugin.getResource("messages/" + lang + ".yml") != null) {
+                        count++;
+                    }
+                }
+                ColorUtils.sendComponent(sender, ColorUtils.format(null,
                         plugin.getLanguageManager().getMessage("force-messages-reset-all").replace("%count%", String.valueOf(count))));
             } else {
-                boolean success = plugin.getLanguageManager().forceResetMessages(target);
-                if (!success) {
+                String resPath = "messages/" + target + ".yml";
+                if (!target.matches("[a-z0-9_-]+") || plugin.getResource(resPath) == null) {
                     List<String> available = plugin.getLanguageManager().getAvailableLanguages();
-                    com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null,
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null,
                             plugin.getLanguageManager().getMessage("language-not-found").replace("%available%", String.join(", ", available))));
                     return;
                 }
+                plugin.getLanguageManager().forceNew(target);
                 if (target.equals(currentLang)) {
-                    com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null,
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null,
                             plugin.getLanguageManager().getMessage("force-messages-reset-success").replace("%lang%", target)));
                 } else {
-                    com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null,
+                    ColorUtils.sendComponent(sender, ColorUtils.format(null,
                             plugin.getLanguageManager().getMessage("force-messages-reset-no-active").replace("%lang%", target)));
                 }
             }
@@ -201,7 +206,7 @@ public class XChatCommand implements CommandExecutor, TabCompleter {
     private void sendHelp(CommandSender sender) {
         List<String> help = plugin.getLanguageManager().getMessageList("command-help");
         for (String s : help) {
-            com.fabian.xchat.utils.ColorUtils.sendComponent(sender, com.fabian.xchat.utils.ColorUtils.format(null, s));
+            ColorUtils.sendComponent(sender, ColorUtils.format(null, s));
         }
     }
 

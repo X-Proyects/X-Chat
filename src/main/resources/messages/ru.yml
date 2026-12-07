@@ -54,6 +54,7 @@ command-help:
   - " <gray>»</gray> <aqua>/xchat version</aqua> <dark_gray>-</dark_gray> <gray>Показывает версию плагина.</gray>"
   - " <gray>»</gray> <aqua>/xchat update</aqua> <dark_gray>-</dark_gray> <gray>Проверяет наличие обновлений.</gray>"
   - " <gray>»</gray> <aqua>/xchat locate <язык></aqua> <dark_gray>-</dark_gray> <gray>Меняет язык плагина.</gray>"
+  - " <gray>»</gray> <aqua>/xchat debug</aqua> <dark_gray>-</dark_gray> <gray>Переключает режим отладки.</gray>"
   - "<dark_gray><strikethrough>                                                  "
 
 # Обновления

@@ -54,6 +54,7 @@ command-help:
   - " <gray>»</gray> <aqua>/xchat update</aqua> <dark_gray>-</dark_gray> <gray>Checks for updates.</gray>"
   - " <gray>»</gray> <aqua>/xchat locate <en/es></aqua> <dark_gray>-</dark_gray> <gray>Changes plugin language.</gray>"
   - " <gray>»</gray> <aqua>/xchat forcemessages <new|keep> <all|lang></aqua> <dark_gray>-</dark_gray> <gray>Force-updates message files.</gray>"
+  - " <gray>»</gray> <aqua>/xchat debug</aqua> <dark_gray>-</dark_gray> <gray>Toggles debug logging.</gray>"
   - "<dark_gray><strikethrough>                                                  "
 
 # Force Messages Command

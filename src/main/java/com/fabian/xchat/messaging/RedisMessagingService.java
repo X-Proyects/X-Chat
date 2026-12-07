@@ -1,15 +1,14 @@
 package com.fabian.xchat.messaging;
 
+import com.fabian.xapi.scheduler.SchedulerUtil;
 import com.fabian.xchat.XChat;
 import com.fabian.xchat.storage.RedisStorageProvider;
-import com.fabian.xchat.utils.DebugLogger;
-import org.bukkit.Bukkit;
 import redis.clients.jedis.Jedis;
+import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.JedisPubSub;
 
-import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.function.Consumer;
 
 /**
  * Redis pub/sub messaging service for cross-server communication.
@@ -22,9 +21,10 @@ import java.util.function.Consumer;
  *   xchat:join       — join messages
  *   xchat:quit       — quit messages
  *   xchat:playerlist — cross-server player list sync
+ *   xchat:sync       — cross-server state sync (ignore, spy, reply)
  *
  * Message format (pipe-delimited):
- *   serverName|senderUUID|senderName|legacyFormattedMessage
+ *   serverName|senderUUID|senderName|message
  */
 public class RedisMessagingService implements MessagingService {
 
@@ -34,10 +34,11 @@ public class RedisMessagingService implements MessagingService {
     private final String channelPrefix;
 
     private Thread subscriberThread;
+    private volatile JedisPubSub activePubSub;
     private volatile boolean running = false;
-    private MessageHandler messageHandler;
+    private volatile MessageHandler messageHandler;
     private final ConcurrentLinkedQueue<String[]> inboundQueue = new ConcurrentLinkedQueue<>();
-    private org.bukkit.scheduler.BukkitTask inboundProcessorTask;
+    private SchedulerUtil.TaskWrapper inboundProcessorTask;
 
     public RedisMessagingService(XChat plugin, RedisStorageProvider redisStorage, String serverName) {
         this.plugin = plugin;
@@ -49,7 +50,7 @@ public class RedisMessagingService implements MessagingService {
     @Override
     public void init() {
         if (redisStorage.getJedisPool() == null) {
-            DebugLogger.debug("RedisMessaging", "Redis pool is null, messaging disabled");
+            plugin.getDebugLogger().debug("RedisMessaging", "Redis pool is null, messaging disabled");
             return;
         }
 
@@ -58,11 +59,8 @@ public class RedisMessagingService implements MessagingService {
         subscriberThread.setDaemon(true);
         subscriberThread.start();
 
-        // Process inbound messages on the main server thread
-        // FIX C1: store the BukkitTask reference so it can be cancelled on shutdown.
-        //         Previously the task was discarded, leaking a timer per /xchat reload
-        //         and throwing IllegalPluginAccessException after disable.
-        inboundProcessorTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+        // Process inbound messages via Folia-safe SchedulerUtil (main thread / global region)
+        inboundProcessorTask = SchedulerUtil.runRegionTimer(plugin, null, () -> {
             if (!running) return;
             String[] msg;
             while ((msg = inboundQueue.poll()) != null) {
@@ -71,31 +69,30 @@ public class RedisMessagingService implements MessagingService {
                         messageHandler.onMessage(msg[0], msg[1], msg[2], msg[3], msg[4]);
                     }
                 } catch (Throwable t) {
-                    // Catch Throwable (not just Exception) to also catch NoClassDefFoundError etc.
-                    DebugLogger.debug("RedisMessaging", "Error processing inbound message", t);
+                    plugin.getDebugLogger().debug("RedisMessaging", "Error processing inbound message", t);
                 }
             }
         }, 1L, 1L);
 
-        DebugLogger.debug("RedisMessaging", "Redis pub/sub subscriber started (server=" + serverName + ")");
+        plugin.getDebugLogger().debug("RedisMessaging", "Redis pub/sub subscriber started (server=" + serverName + ")");
     }
 
     private void subscriberLoop() {
         while (running) {
-            try (Jedis jedis = redisStorage.getJedisPool().getResource()) {
-                jedis.subscribe(new JedisPubSub() {
+            JedisPool pool = redisStorage.getJedisPool();
+            if (pool == null) {
+                break;
+            }
+            try (Jedis jedis = pool.getResource()) {
+                JedisPubSub pubSub = new JedisPubSub() {
                     @Override
                     public void onMessage(String channel, String message) {
-                        // channel: xchat:chat, xchat:pm, etc.
                         String type = channel.substring(channelPrefix.length());
-                        // Payload: serverName|senderUUID|senderName|message
                         String[] parts = message.split("\\|", 4);
                         if (parts.length == 4) {
                             String originServer = parts[0];
-                            // Ignore messages from this server
                             if (originServer.equals(serverName)) return;
                             inboundQueue.offer(new String[]{type, parts[2], parts[1], parts[0], parts[3]});
-                            //                                          ^name  ^uuid  ^server ^message
                         }
                     }
 
@@ -103,13 +100,23 @@ public class RedisMessagingService implements MessagingService {
                     public void onPong(String pattern) {
                         // Keepalive
                     }
-                }, channelPrefix + "chat", channelPrefix + "pm", channelPrefix + "spy",
-                     channelPrefix + "broadcast", channelPrefix + "join", channelPrefix + "quit",
-                     channelPrefix + "playerlist");
+                };
+                this.activePubSub = pubSub;
+                jedis.subscribe(pubSub,
+                        channelPrefix + "chat",
+                        channelPrefix + "pm",
+                        channelPrefix + "spy",
+                        channelPrefix + "broadcast",
+                        channelPrefix + "join",
+                        channelPrefix + "quit",
+                        channelPrefix + "playerlist",
+                        channelPrefix + "sync");
             } catch (Exception e) {
-                DebugLogger.debug("RedisMessaging", "Subscriber disconnected, reconnecting in 5s...", e);
+                plugin.getDebugLogger().debug("RedisMessaging", "Subscriber disconnected, reconnecting in 5s...", e);
                 if (!running) break;
                 try { Thread.sleep(5000); } catch (InterruptedException ignored) { break; }
+            } finally {
+                this.activePubSub = null;
             }
         }
     }
@@ -117,48 +124,51 @@ public class RedisMessagingService implements MessagingService {
     @Override
     public void shutdown() {
         running = false;
-        // FIX C1: cancel the inbound processor task we own.
         if (inboundProcessorTask != null) {
             try {
                 inboundProcessorTask.cancel();
             } catch (Exception ignored) {}
             inboundProcessorTask = null;
         }
+        JedisPubSub pubSub = this.activePubSub;
+        if (pubSub != null && pubSub.isSubscribed()) {
+            try {
+                pubSub.unsubscribe();
+            } catch (Exception ignored) {}
+        }
         if (subscriberThread != null) {
             subscriberThread.interrupt();
             try { subscriberThread.join(3000); } catch (InterruptedException ignored) {}
         }
-        DebugLogger.debug("RedisMessaging", "Redis pub/sub subscriber stopped");
+        inboundQueue.clear();
+        plugin.getDebugLogger().debug("RedisMessaging", "Redis pub/sub subscriber stopped");
     }
 
     @Override
     public void publish(String channel, String senderName, String senderUUID, String serverName, String message) {
-        if (redisStorage.getJedisPool() == null) return;
-        // Use CompletableFuture instead of Bukkit scheduler to avoid IllegalPluginAccessException
-        // when the plugin is disabling or the scheduler is shutting down.
-        java.util.concurrent.CompletableFuture.runAsync(() -> {
-            try (Jedis jedis = redisStorage.getJedisPool().getResource()) {
-                // Payload format: serverName|senderUUID|senderName|message
-                // (channel is the Redis pub/sub channel name, not in the payload)
+        JedisPool pool = redisStorage.getJedisPool();
+        if (pool == null) return;
+        CompletableFuture.runAsync(() -> {
+            JedisPool currentPool = redisStorage.getJedisPool();
+            if (currentPool == null) return;
+            try (Jedis jedis = currentPool.getResource()) {
                 String payload = serverName + "|" + senderUUID + "|" + senderName + "|" + message;
                 jedis.publish(channelPrefix + channel, payload);
             } catch (Exception e) {
-                DebugLogger.debug("RedisMessaging", "Failed to publish to " + channel, e);
+                plugin.getDebugLogger().debug("RedisMessaging", "Failed to publish to " + channel, e);
             }
         });
     }
 
-    /**
-     * Publishes a message synchronously on the calling thread.
-     * Safe to call during plugin disable (no scheduler involved).
-     */
+    @Override
     public void publishSync(String channel, String senderName, String senderUUID, String serverName, String message) {
-        if (redisStorage.getJedisPool() == null) return;
-        try (Jedis jedis = redisStorage.getJedisPool().getResource()) {
+        JedisPool pool = redisStorage.getJedisPool();
+        if (pool == null) return;
+        try (Jedis jedis = pool.getResource()) {
             String payload = serverName + "|" + senderUUID + "|" + senderName + "|" + message;
             jedis.publish(channelPrefix + channel, payload);
         } catch (Exception e) {
-            DebugLogger.debug("RedisMessaging", "Failed to publish (sync) to " + channel, e);
+            plugin.getDebugLogger().debug("RedisMessaging", "Failed to publish (sync) to " + channel, e);
         }
     }
 

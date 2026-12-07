@@ -55,6 +55,7 @@ command-help:
   - " <gray>»</gray> <aqua>/xchat update</aqua> <dark_gray>-</dark_gray> <gray>Busca actualizaciones.</gray>"
   - " <gray>»</gray> <aqua>/xchat locate <en/es></aqua> <dark_gray>-</dark_gray> <gray>Cambia el idioma del plugin.</gray>"
   - " <gray>»</gray> <aqua>/xchat forcemessages <new|keep> <all|lang></aqua> <dark_gray>-</dark_gray> <gray>Forcea la actualización de archivos de mensajes.</gray>"
+  - " <gray>»</gray> <aqua>/xchat debug</aqua> <dark_gray>-</dark_gray> <gray>Activa o desactiva el modo debug.</gray>"
   - "<dark_gray><strikethrough>                                                  "
 
 # Comando Force Messages

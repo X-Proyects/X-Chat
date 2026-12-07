@@ -1,13 +1,14 @@
 package com.fabian.xchat.storage;
 
 import com.fabian.xchat.XChat;
-import com.fabian.xchat.utils.DebugLogger;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -15,7 +16,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Default YAML-based storage provider.
- * Uses data.yml for ignored players. Spy and reply targets are in-memory only.
+ * Single source of truth for data.yml (ignored players).
+ * Spy and reply targets are in-memory only.
  */
 public class YamlStorageProvider implements StorageProvider {
 
@@ -23,6 +25,7 @@ public class YamlStorageProvider implements StorageProvider {
     private File dataFile;
     private FileConfiguration dataConfig;
     private final Map<UUID, Set<UUID>> ignoredPlayers = new ConcurrentHashMap<>();
+    private final Object fileLock = new Object();
 
     public YamlStorageProvider(XChat plugin) {
         this.plugin = plugin;
@@ -30,41 +33,38 @@ public class YamlStorageProvider implements StorageProvider {
 
     @Override
     public void init() {
-        DebugLogger.debug("YamlStorage", "Initializing YAML storage...");
+        plugin.getDebugLogger().debug("YamlStorage", "Initializing YAML storage...");
         loadData();
-        DebugLogger.debug("YamlStorage", "YAML storage initialized (" + ignoredPlayers.size() + " players with ignore lists)");
+        loadFromConfig();
+        plugin.getDebugLogger().debug("YamlStorage", "YAML storage initialized (" + ignoredPlayers.size() + " players with ignore lists)");
     }
 
     @Override
     public void shutdown() {
         saveIgnoredPlayers();
-        DebugLogger.debug("YamlStorage", "YAML storage saved and shut down");
+        plugin.getDebugLogger().debug("YamlStorage", "YAML storage saved and shut down");
     }
 
     private void loadData() {
-        dataFile = new File(plugin.getDataFolder(), "data.yml");
-        if (!dataFile.exists()) {
-            try {
-                dataFile.createNewFile();
-            } catch (IOException e) {
-                plugin.logError("Could not create data.yml!");
-                e.printStackTrace();
+        synchronized (fileLock) {
+            dataFile = new File(plugin.getDataFolder(), "data.yml");
+            if (!dataFile.exists()) {
+                try {
+                    if (dataFile.getParentFile() != null && !dataFile.getParentFile().exists()) {
+                        dataFile.getParentFile().mkdirs();
+                    }
+                    dataFile.createNewFile();
+                } catch (IOException e) {
+                    plugin.logError("Could not create data.yml!");
+                    e.printStackTrace();
+                }
             }
-        }
-        dataConfig = YamlConfiguration.loadConfiguration(dataFile);
-    }
-
-    private void saveData() {
-        try {
-            dataConfig.save(dataFile);
-        } catch (IOException e) {
-            plugin.logError("Could not save data.yml!");
-            e.printStackTrace();
+            dataConfig = YamlConfiguration.loadConfiguration(dataFile);
         }
     }
 
-    public void loadIgnoredPlayersInto(Map<UUID, Set<UUID>> target) {
-        target.clear();
+    private void loadFromConfig() {
+        ignoredPlayers.clear();
         ConfigurationSection section = dataConfig.getConfigurationSection("ignored-players");
         if (section != null) {
             for (String key : section.getKeys(false)) {
@@ -72,29 +72,48 @@ public class YamlStorageProvider implements StorageProvider {
                     UUID player = UUID.fromString(key);
                     Set<UUID> ignored = ConcurrentHashMap.newKeySet();
                     for (String ignoredKey : section.getStringList(key)) {
-                        ignored.add(UUID.fromString(ignoredKey));
+                        try {
+                            ignored.add(UUID.fromString(ignoredKey));
+                        } catch (IllegalArgumentException ignoredEx) {}
                     }
-                    target.put(player, ignored);
-                    ignoredPlayers.put(player, ignored);
+                    if (!ignored.isEmpty()) {
+                        ignoredPlayers.put(player, ignored);
+                    }
                 } catch (IllegalArgumentException ignored) {}
             }
         }
     }
 
-    public void saveIgnoredPlayers() {
-        DebugLogger.debug("YamlStorage", "Saving ignored players (" + ignoredPlayers.size() + " players)");
-        dataConfig.set("ignored-players", null);
-        ConfigurationSection section = dataConfig.createSection("ignored-players");
+    public void loadIgnoredPlayersInto(Map<UUID, Set<UUID>> target) {
+        target.clear();
         for (Map.Entry<UUID, Set<UUID>> entry : ignoredPlayers.entrySet()) {
-            if (!entry.getValue().isEmpty()) {
-                java.util.List<String> list = new java.util.ArrayList<>();
-                for (UUID uuid : entry.getValue()) {
-                    list.add(uuid.toString());
+            Set<UUID> copy = ConcurrentHashMap.newKeySet();
+            copy.addAll(entry.getValue());
+            target.put(entry.getKey(), copy);
+        }
+    }
+
+    public void saveIgnoredPlayers() {
+        synchronized (fileLock) {
+            if (dataConfig == null || dataFile == null) return;
+            plugin.getDebugLogger().debug("YamlStorage", "Saving ignored players (" + ignoredPlayers.size() + " players)");
+            dataConfig.set("ignored-players", null);
+            ConfigurationSection section = dataConfig.createSection("ignored-players");
+            for (Map.Entry<UUID, Set<UUID>> entry : ignoredPlayers.entrySet()) {
+                if (!entry.getValue().isEmpty()) {
+                    List<String> list = new ArrayList<>();
+                    for (UUID uuid : entry.getValue()) {
+                        list.add(uuid.toString());
+                    }
+                    section.set(entry.getKey().toString(), list);
                 }
-                section.set(entry.getKey().toString(), list);
+            }
+            try {
+                dataConfig.save(dataFile);
+            } catch (IOException e) {
+                plugin.logError("Could not save data.yml: " + e.getMessage());
             }
         }
-        saveData();
     }
 
     // ── Ignore List ──
@@ -125,11 +144,25 @@ public class YamlStorageProvider implements StorageProvider {
         return result;
     }
 
+    @Override
+    public void setIgnoring(UUID player, UUID target, boolean ignoring) {
+        Set<UUID> ignored = ignoredPlayers.computeIfAbsent(player, k -> ConcurrentHashMap.newKeySet());
+        boolean changed;
+        if (ignoring) {
+            changed = ignored.add(target);
+        } else {
+            changed = ignored.remove(target);
+        }
+        if (changed) {
+            saveIgnoredPlayers();
+        }
+    }
+
     // ── Social Spy (in-memory only for YAML) ──
 
     @Override
     public boolean isSpyEnabled(UUID player) {
-        return false; // YAML provider doesn't persist spy state; handled in-memory by plugin
+        return false;
     }
 
     @Override
@@ -141,7 +174,7 @@ public class YamlStorageProvider implements StorageProvider {
 
     @Override
     public UUID getLastMessageTarget(UUID player) {
-        return null; // YAML provider doesn't persist reply targets; handled in-memory by plugin
+        return null;
     }
 
     @Override

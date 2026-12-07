@@ -1,6 +1,6 @@
 package com.fabian.xchat.listeners;
 
-import com.fabian.xchat.utils.DebugLogger;
+import com.fabian.xchat.XChat;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerCommandSendEvent;
@@ -13,6 +13,12 @@ public class CommandHideListener implements Listener {
     private static final String[] HIDDEN_PREFIXES = {
             "xchat:", "x-chat:"
     };
+
+    private final XChat plugin;
+
+    public CommandHideListener(XChat plugin) {
+        this.plugin = plugin;
+    }
 
     @EventHandler
     public void onCommandSend(PlayerCommandSendEvent event) {
@@ -28,7 +34,7 @@ public class CommandHideListener implements Listener {
         });
 
         if (before != commands.size()) {
-            DebugLogger.debug("CommandHide", "Filtered " + (before - commands.size()) + " namespaced commands for " + event.getPlayer().getName());
+            plugin.getDebugLogger().debug("CommandHide", "Filtered " + (before - commands.size()) + " namespaced commands for " + event.getPlayer().getName());
         }
     }
 }

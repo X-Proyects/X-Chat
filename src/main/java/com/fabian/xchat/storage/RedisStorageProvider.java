@@ -1,14 +1,12 @@
 package com.fabian.xchat.storage;
 
 import com.fabian.xchat.XChat;
-import com.fabian.xchat.utils.DebugLogger;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.JedisPoolConfig;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Redis-backed storage provider.
@@ -17,7 +15,7 @@ import java.util.concurrent.TimeUnit;
  * Data layout in Redis:
  *   xchat:ignored:{uuid}       -> Set of ignored UUIDs
  *   xchat:spy:{uuid}           -> "1" or not set
- *   xchat:reply:{uuid}        -> target UUID string
+ *   xchat:reply:{uuid}         -> target UUID string
  */
 public class RedisStorageProvider implements StorageProvider {
 
@@ -26,7 +24,7 @@ public class RedisStorageProvider implements StorageProvider {
     private final int port;
     private final String password;
     private final int database;
-    private JedisPool jedisPool;
+    private volatile JedisPool jedisPool;
     private final String prefix;
 
     public RedisStorageProvider(XChat plugin, String host, int port, String password, int database) {
@@ -40,7 +38,7 @@ public class RedisStorageProvider implements StorageProvider {
 
     @Override
     public void init() {
-        DebugLogger.debug("RedisStorage", "Connecting to Redis at " + host + ":" + port + " db=" + database);
+        plugin.getDebugLogger().debug("RedisStorage", "Connecting to Redis at " + host + ":" + port + " db=" + database);
         try {
             JedisPoolConfig poolConfig = new JedisPoolConfig();
             poolConfig.setMaxTotal(8);
@@ -52,24 +50,28 @@ public class RedisStorageProvider implements StorageProvider {
                 jedisPool = new JedisPool(poolConfig, host, port, 5000, null, database);
             }
 
-            // Test connection
             try (Jedis jedis = jedisPool.getResource()) {
                 jedis.ping();
             }
 
-            DebugLogger.debug("RedisStorage", "Connected to Redis successfully");
+            plugin.getDebugLogger().debug("RedisStorage", "Connected to Redis successfully");
         } catch (Exception e) {
             plugin.logError("Failed to connect to Redis: " + e.getMessage());
-            DebugLogger.debug("RedisStorage", "Redis connection failed", e);
+            plugin.getDebugLogger().debug("RedisStorage", "Redis connection failed", e);
+            if (jedisPool != null) {
+                try { jedisPool.close(); } catch (Exception ignored) {}
+            }
             jedisPool = null;
         }
     }
 
     @Override
     public void shutdown() {
-        if (jedisPool != null) {
-            jedisPool.close();
-            DebugLogger.debug("RedisStorage", "Redis pool closed");
+        JedisPool pool = this.jedisPool;
+        this.jedisPool = null;
+        if (pool != null) {
+            pool.close();
+            plugin.getDebugLogger().debug("RedisStorage", "Redis pool closed");
         }
     }
 
@@ -90,29 +92,37 @@ public class RedisStorageProvider implements StorageProvider {
 
     @Override
     public Set<UUID> getIgnoredPlayers(UUID player) {
-        if (jedisPool == null) return Collections.emptySet();
-        try (Jedis jedis = jedisPool.getResource()) {
+        JedisPool pool = this.jedisPool;
+        if (pool == null) return Collections.emptySet();
+        try (Jedis jedis = pool.getResource()) {
             Set<String> members = jedis.smembers(key("ignored", player.toString()));
             Set<UUID> result = ConcurrentHashMap.newKeySet();
             for (String m : members) {
                 try { result.add(UUID.fromString(m)); } catch (IllegalArgumentException ignored) {}
             }
             return result;
+        } catch (Exception e) {
+            plugin.getDebugLogger().debug("RedisStorage", "Failed to get ignored players", e);
+            return Collections.emptySet();
         }
     }
 
     @Override
     public boolean isIgnoring(UUID player, UUID target) {
-        if (jedisPool == null) return false;
-        try (Jedis jedis = jedisPool.getResource()) {
+        JedisPool pool = this.jedisPool;
+        if (pool == null) return false;
+        try (Jedis jedis = pool.getResource()) {
             return jedis.sismember(key("ignored", player.toString()), target.toString());
+        } catch (Exception e) {
+            return false;
         }
     }
 
     @Override
     public boolean toggleIgnore(UUID player, UUID target) {
-        if (jedisPool == null) return false;
-        try (Jedis jedis = jedisPool.getResource()) {
+        JedisPool pool = this.jedisPool;
+        if (pool == null) return false;
+        try (Jedis jedis = pool.getResource()) {
             String k = key("ignored", player.toString());
             boolean wasMember = jedis.sismember(k, target.toString());
             if (wasMember) {
@@ -122,6 +132,25 @@ public class RedisStorageProvider implements StorageProvider {
                 jedis.sadd(k, target.toString());
                 return true;
             }
+        } catch (Exception e) {
+            plugin.getDebugLogger().debug("RedisStorage", "Failed to toggle ignore", e);
+            return false;
+        }
+    }
+
+    @Override
+    public void setIgnoring(UUID player, UUID target, boolean ignoring) {
+        JedisPool pool = this.jedisPool;
+        if (pool == null) return;
+        try (Jedis jedis = pool.getResource()) {
+            String k = key("ignored", player.toString());
+            if (ignoring) {
+                jedis.sadd(k, target.toString());
+            } else {
+                jedis.srem(k, target.toString());
+            }
+        } catch (Exception e) {
+            plugin.getDebugLogger().debug("RedisStorage", "Failed to set ignore state", e);
         }
     }
 
@@ -129,22 +158,28 @@ public class RedisStorageProvider implements StorageProvider {
 
     @Override
     public boolean isSpyEnabled(UUID player) {
-        if (jedisPool == null) return false;
-        try (Jedis jedis = jedisPool.getResource()) {
+        JedisPool pool = this.jedisPool;
+        if (pool == null) return false;
+        try (Jedis jedis = pool.getResource()) {
             return jedis.exists(key("spy", player.toString()));
+        } catch (Exception e) {
+            return false;
         }
     }
 
     @Override
     public void setSpyEnabled(UUID player, boolean enabled) {
-        if (jedisPool == null) return;
-        try (Jedis jedis = jedisPool.getResource()) {
+        JedisPool pool = this.jedisPool;
+        if (pool == null) return;
+        try (Jedis jedis = pool.getResource()) {
             String k = key("spy", player.toString());
             if (enabled) {
-                jedis.setex(k, 86400, "1"); // 24h TTL as safety net
+                jedis.setex(k, 86400, "1");
             } else {
                 jedis.del(k);
             }
+        } catch (Exception e) {
+            plugin.getDebugLogger().debug("RedisStorage", "Failed to set spy state", e);
         }
     }
 
@@ -152,21 +187,27 @@ public class RedisStorageProvider implements StorageProvider {
 
     @Override
     public UUID getLastMessageTarget(UUID player) {
-        if (jedisPool == null) return null;
-        try (Jedis jedis = jedisPool.getResource()) {
+        JedisPool pool = this.jedisPool;
+        if (pool == null) return null;
+        try (Jedis jedis = pool.getResource()) {
             String val = jedis.get(key("reply", player.toString()));
             if (val != null) {
                 try { return UUID.fromString(val); } catch (IllegalArgumentException ignored) {}
             }
+            return null;
+        } catch (Exception e) {
             return null;
         }
     }
 
     @Override
     public void setLastMessageTarget(UUID player, UUID target) {
-        if (jedisPool == null) return;
-        try (Jedis jedis = jedisPool.getResource()) {
-            jedis.setex(key("reply", player.toString()), 86400, target.toString()); // 24h TTL
+        JedisPool pool = this.jedisPool;
+        if (pool == null) return;
+        try (Jedis jedis = pool.getResource()) {
+            jedis.setex(key("reply", player.toString()), 86400, target.toString());
+        } catch (Exception e) {
+            plugin.getDebugLogger().debug("RedisStorage", "Failed to set reply target", e);
         }
     }
 
