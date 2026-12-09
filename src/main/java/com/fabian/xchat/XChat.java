@@ -114,12 +114,14 @@ public class XChat extends JavaPlugin {
     public void onEnable() {
         instance = this;
 
-        if (!xapiReady && Bukkit.getPluginManager().getPlugin("X-API") == null) {
+        if (!xapiReady) {
+            xapiReady = XAPIBootstrapper.ensurePresentOnEnable(this);
+        }
+        if (!xapiReady) {
             getLogger().severe("X-API is required to run X-Chat. Please restart the server if X-API was just installed.");
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
-        xapiReady = true;
 
         this.debugLogger = XAPI.createDebugLogger(this, "X-Chat");
         this.debugLogger.setDebug(getConfig().getBoolean("debug", false));
