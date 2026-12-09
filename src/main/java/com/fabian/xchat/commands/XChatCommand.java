@@ -146,8 +146,7 @@ public class XChatCommand implements CommandExecutor, TabCompleter {
 
         if (mode.equals("keep")) {
             if (target.equals("all")) {
-                plugin.getLanguageManager().forceKeep();
-                int count = plugin.getLanguageManager().getAvailableLanguages().size();
+                int count = plugin.getLanguageManager().forceKeep();
                 ColorUtils.sendComponent(sender, ColorUtils.format(null,
                         plugin.getLanguageManager().getMessage("force-messages-all").replace("%count%", String.valueOf(count))));
             } else {
@@ -174,13 +173,7 @@ public class XChatCommand implements CommandExecutor, TabCompleter {
             }
         } else {
             if (target.equals("all")) {
-                plugin.getLanguageManager().forceNew();
-                int count = 0;
-                for (String lang : new String[]{"es", "en", "pt", "ja", "ru", "custom"}) {
-                    if (plugin.getResource("messages/" + lang + ".yml") != null) {
-                        count++;
-                    }
-                }
+                int count = plugin.getLanguageManager().forceNew();
                 ColorUtils.sendComponent(sender, ColorUtils.format(null,
                         plugin.getLanguageManager().getMessage("force-messages-reset-all").replace("%count%", String.valueOf(count))));
             } else {

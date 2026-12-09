@@ -1,8 +1,8 @@
 package com.fabian.xchat.listeners;
 
+import com.fabian.xapi.utils.CommandUtil;
 import com.fabian.xchat.XChat;
 import com.fabian.xchat.utils.ColorUtils;
-import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandMap;
 import org.bukkit.command.SimpleCommandMap;
@@ -25,16 +25,14 @@ public class UnknownCommandListener implements Listener {
     public UnknownCommandListener(XChat plugin) {
         this.plugin = plugin;
         try {
-            Field commandMapField = Bukkit.getServer().getClass().getDeclaredField("commandMap");
-            commandMapField.setAccessible(true);
-            this.cachedCommandMap = (CommandMap) commandMapField.get(Bukkit.getServer());
+            this.cachedCommandMap = CommandUtil.getCommandMap();
             if (this.cachedCommandMap instanceof SimpleCommandMap) {
                 Field knownCommandsField = SimpleCommandMap.class.getDeclaredField("knownCommands");
                 knownCommandsField.setAccessible(true);
                 this.cachedKnownCommands = (Map<String, Command>) knownCommandsField.get(this.cachedCommandMap);
             }
         } catch (Exception e) {
-            plugin.getDebugLogger().debug("UnknownCommand", "Failed to reflect CommandMap: " + e.getMessage());
+            plugin.getDebugLogger().debug("UnknownCommand", "Failed to resolve CommandMap: " + e.getMessage());
         }
     }
 

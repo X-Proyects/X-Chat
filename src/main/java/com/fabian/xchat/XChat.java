@@ -6,6 +6,7 @@ import com.fabian.xapi.language.LanguageManager;
 import com.fabian.xapi.metrics.Metrics;
 import com.fabian.xapi.scheduler.SchedulerUtil;
 import com.fabian.xapi.update.UpdateChecker;
+import com.fabian.xapi.utils.CommandUtil;
 import com.fabian.xapi.utils.DebugLogger;
 import com.fabian.xapi.utils.SoundUtil;
 import com.fabian.xchat.bootstrap.XAPIBootstrapper;
@@ -276,9 +277,11 @@ public class XChat extends JavaPlugin {
         unregisterDynamicCommands();
 
         try {
-            Field commandMapField = Bukkit.getServer().getClass().getDeclaredField("commandMap");
-            commandMapField.setAccessible(true);
-            CommandMap commandMap = (CommandMap) commandMapField.get(Bukkit.getServer());
+            CommandMap commandMap = CommandUtil.getCommandMap();
+            if (commandMap == null) {
+                logError("Could not obtain server CommandMap for dynamic commands.");
+                return;
+            }
 
             registerSingleDynamicCommand(commandMap, "clear-chat", "clear");
             registerSingleDynamicCommand(commandMap, "msg", "msg");
@@ -313,9 +316,8 @@ public class XChat extends JavaPlugin {
     @SuppressWarnings("unchecked")
     public void unregisterDynamicCommands() {
         try {
-            Field commandMapField = Bukkit.getServer().getClass().getDeclaredField("commandMap");
-            commandMapField.setAccessible(true);
-            CommandMap commandMap = (CommandMap) commandMapField.get(Bukkit.getServer());
+            CommandMap commandMap = CommandUtil.getCommandMap();
+            if (commandMap == null) return;
 
             if (commandMap instanceof SimpleCommandMap) {
                 SimpleCommandMap simpleCommandMap = (SimpleCommandMap) commandMap;

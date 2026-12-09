@@ -6,7 +6,7 @@
 
     <groupId>com.fabian.xchat</groupId>
     <artifactId>X-Chat</artifactId>
-    <version>1.5</version>
+    <version>1.6</version>
 
     <url>https://github.com/fabianfamr/X-Chat</url>
     <inceptionYear>2026</inceptionYear>
@@ -55,7 +55,7 @@
         <dependency>
             <groupId>com.fabian.xapi</groupId>
             <artifactId>X-API</artifactId>
-            <version>1.4-beta</version>
+            <version>1.5</version>
             <scope>provided</scope>
         </dependency>
         <!-- PlaceholderAPI -->

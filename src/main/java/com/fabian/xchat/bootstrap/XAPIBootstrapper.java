@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
 public final class XAPIBootstrapper {
 
     private static final String JAR_NAME = "X-API.jar";
-    private static final String USER_AGENT = "X-Chat-AutoDownloader/1.5 (https://github.com/X-Proyects/X-Chat)";
+    private static final String USER_AGENT = "X-Chat-AutoDownloader/1.6 (https://github.com/X-Proyects/X-Chat)";
     private static final String[] MODRINTH_SLUGS = {"x-api", "xapi"};
     private static final String MODRINTH_VERSION_TEMPLATE =
             "https://api.modrinth.com/v2/project/%s/version?limit=1";
