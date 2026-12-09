@@ -8,6 +8,7 @@ import com.fabian.xapi.scheduler.SchedulerUtil;
 import com.fabian.xapi.update.UpdateChecker;
 import com.fabian.xapi.utils.DebugLogger;
 import com.fabian.xapi.utils.SoundUtil;
+import com.fabian.xchat.bootstrap.XAPIBootstrapper;
 import com.fabian.xchat.commands.CustomCommand;
 import com.fabian.xchat.commands.XChatCommand;
 import com.fabian.xchat.hooks.XChatExpansion;
@@ -102,10 +103,23 @@ public class XChat extends JavaPlugin {
     private final Map<UUID, String> crossServerPlayerNames = new ConcurrentHashMap<>();
     private final Map<UUID, String> crossServerReplyNames = new ConcurrentHashMap<>();
     private SchedulerUtil.TaskWrapper playerListHeartbeatTask = null;
+    private boolean xapiReady = false;
+
+    @Override
+    public void onLoad() {
+        xapiReady = XAPIBootstrapper.ensurePresent(this);
+    }
 
     @Override
     public void onEnable() {
         instance = this;
+
+        if (!xapiReady && Bukkit.getPluginManager().getPlugin("X-API") == null) {
+            getLogger().severe("X-API is required to run X-Chat. Please restart the server if X-API was just installed.");
+            Bukkit.getPluginManager().disablePlugin(this);
+            return;
+        }
+        xapiReady = true;
 
         this.debugLogger = XAPI.createDebugLogger(this, "X-Chat");
         this.debugLogger.setDebug(getConfig().getBoolean("debug", false));
@@ -1123,6 +1137,16 @@ public class XChat extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (!xapiReady) {
+            Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
+                    "&8[&bX-Chat&8] &7----------------------------------------------"));
+            Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
+                    "&8[&bX-Chat&8]   &cDisabled v" + getDescription().getVersion() + "! (Waiting for X-API)"));
+            Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
+                    "&8[&bX-Chat&8] &7----------------------------------------------"));
+            return;
+        }
+
         if (debugLogger != null) {
             debugLogger.debug("Init", "Plugin disabling...");
         }

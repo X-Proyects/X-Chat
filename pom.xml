@@ -6,7 +6,7 @@
 
     <groupId>com.fabian.xchat</groupId>
     <artifactId>X-Chat</artifactId>
-    <version>1.5.1</version>
+    <version>1.5</version>
 
     <url>https://github.com/fabianfamr/X-Chat</url>
     <inceptionYear>2026</inceptionYear>
@@ -147,6 +147,18 @@
 
     <build>
         <finalName>X-Chat</finalName>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>lib</directory>
+                <targetPath>lib</targetPath>
+                <includes>
+                    <include>X-API.jar</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
